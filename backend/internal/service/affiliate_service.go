@@ -1260,9 +1260,10 @@ func (s *AffiliateService) AccrueInviteRebateForOrderDetailed(ctx context.Contex
 //     target != owner, target belongs to subsite, target's direct inviter == owner,
 //     within affiliate_rebate_duration_days, and owner has NO upstream inviter
 //   - Lock #2 (atomic in repo under owner advisory + user_affiliates FOR UPDATE):
-//     strict origin-segregated headroom (ownerExtCash for balance; anti-loop &
-//     anti-wash-trade non-selfop platform-billed commission cap for commission),
-//     live target retention headroom, per-invitee cap, and (source_type, source_ref_id) idempotency.
+//     strict origin-segregated headroom (ownerExtCash for balance; anti-loop
+//     net thawed consumption commission headroom across distributed & self-operated
+//     groups for commission), live target retention headroom, per-invitee cap,
+//     and (source_type, source_ref_id) idempotency.
 func (s *AffiliateService) AccrueSubsiteOwnerOfflineRebate(ctx context.Context, input SubsiteOwnerOfflineRebateInput) (SubsiteOwnerOfflineRebateResult, error) {
 	if s == nil || s.repo == nil || s.subsiteService == nil || s.subsiteService.Repository() == nil {
 		return SubsiteOwnerOfflineRebateResult{}, nil

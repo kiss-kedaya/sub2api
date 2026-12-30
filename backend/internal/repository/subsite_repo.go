@@ -5284,6 +5284,7 @@ func (r *subsiteRepository) enrichSubsiteUserSummaries(ctx context.Context, subs
 		pq.Array(ids),
 	)
 	refundedMap, _ := service.QuerySettledBalanceRefundTotalsByUserIDs(ctx, r.db, ids)
+	grossRechargedByID := make(map[int64]float64, len(users))
 
 	for i := range users {
 		uid := users[i].ID
@@ -5312,6 +5313,7 @@ func (r *subsiteRepository) enrichSubsiteUserSummaries(ctx context.Context, subs
 		users[i].BonusBalance, _ = bonusDec.Float64()
 
 		grossTotalRecharged := users[i].TotalRecharged
+		grossRechargedByID[uid] = grossTotalRecharged
 		refundedDec := refundedMap[uid]
 		netTotalRecharged, refundedF := service.NetRechargedAmount(grossTotalRecharged, refundedDec)
 		users[i].TotalRecharged = netTotalRecharged
@@ -5339,6 +5341,8 @@ func (r *subsiteRepository) enrichSubsiteUserSummaries(ctx context.Context, subs
 		users[i].MaxRefundableClawback, _ = maxRefundable.Float64()
 		users[i].MaxBalanceClawback, _ = withdrawable.Float64()
 	}
+
+	r.enrichSubsiteUsersSoftDeleteEligibility(ctx, subsiteID, users, grossRechargedByID, unsettledMap)
 }
 
 func subsiteUserListJoinsAndOrder(sortBy, sortOrder string, excludeUnrecharged bool) (countJoinSQL, selectJoinSQL, orderBy string) {
@@ -5411,6 +5415,8 @@ func subsiteUserListJoinsAndOrder(sortBy, sortOrder string, excludeUnrecharged b
 		return countJoinSQL, countJoinSQL, fmt.Sprintf("u.balance %s, u.id %s", dir, dir)
 	case "created_at":
 		return countJoinSQL, countJoinSQL, fmt.Sprintf("u.created_at %s, u.id %s", dir, dir)
+	case "last_login_at":
+		return countJoinSQL, countJoinSQL, fmt.Sprintf("u.last_login_at %s NULLS LAST, u.id %s", dir, dir)
 	case "total_recharged":
 		expr := "GREATEST(COALESCE(u.total_recharged, 0) - COALESCE(refund_agg.refunded_amount, 0), 0)"
 		if excludeUnrecharged {

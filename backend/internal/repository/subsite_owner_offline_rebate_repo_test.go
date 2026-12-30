@@ -924,15 +924,15 @@ func TestAffiliateRepo_AccrueSubsiteOwnerOfflineRebate_CommissionAntiLoopGates(t
 		mock sqlmock.Sqlmock,
 		subsiteID, ownerID int64,
 		currentRefID string,
-		netEarned, platformCost, transferAndNegAdj, netInviteExcess, withdrawals, commRedeemCodes, otherCommTransfers, legacyAlreadyRebated string,
+		netEarned, transferAndNegAdj, netInviteExcess, withdrawals, commRedeemCodes, otherCommTransfers, legacyAlreadyRebated string,
 	) {
 		mock.ExpectQuery(`(?s)WITH earned AS .*other_comm_transfers AS .*scl\.funding_scope = 'commission'.*scl\.funding_scope <> 'balance'.*bal_sofr\.source_ref_id = scl\.source_ref_id.*legacy_unmatched_rebates AS .*FROM earned, transfer_and_neg_adj, net_invite_excess, withdrawals, comm_redeems, other_comm_transfers, legacy_unmatched_rebates`).
 			WithArgs(subsiteID, ownerID, currentRefID).
 			WillReturnRows(sqlmock.NewRows([]string{
-				"net_earned", "platform_cost", "transfer_and_neg_adj", "net_invite_excess",
+				"net_earned", "transfer_and_neg_adj", "net_invite_excess",
 				"withdrawals", "comm_redeems", "other_comm_transfers", "legacy_unmatched_rebates",
 			}).AddRow(
-				netEarned, platformCost, transferAndNegAdj, netInviteExcess,
+				netEarned, transferAndNegAdj, netInviteExcess,
 				withdrawals, commRedeemCodes, otherCommTransfers, legacyAlreadyRebated,
 			))
 	}
@@ -940,15 +940,15 @@ func TestAffiliateRepo_AccrueSubsiteOwnerOfflineRebate_CommissionAntiLoopGates(t
 	expectCommissionActiveBackingQuery := func(
 		mock sqlmock.Sqlmock,
 		subsiteID int64,
-		netEarned, platformCost, transferAndNegAdj, netInviteExcess, withdrawals, commRedeemCodes, unrebatedCommTransfers string,
+		netEarned, transferAndNegAdj, netInviteExcess, withdrawals, commRedeemCodes, unrebatedCommTransfers string,
 	) {
 		mock.ExpectQuery(`(?s)WITH earned AS .*prior_comm_drop_reversals AS .*unrebated_comm_transfers AS .*sofr\.principal_amount - sofr\.reversed_principal.*scl\.funding_scope = 'commission'.*scl\.funding_scope <> 'balance'.*bal_sofr\.source_ref_id = scl\.source_ref_id.*FROM earned, transfer_and_neg_adj, net_invite_excess, withdrawals, comm_redeems, unrebated_comm_transfers`).
 			WithArgs(subsiteID, service.SubsiteCommissionDropOwnerRebateAuditActionReversed).
 			WillReturnRows(sqlmock.NewRows([]string{
-				"net_earned", "platform_cost", "transfer_and_neg_adj", "net_invite_excess",
+				"net_earned", "transfer_and_neg_adj", "net_invite_excess",
 				"withdrawals", "comm_redeems", "unrebated_comm_transfers",
 			}).AddRow(
-				netEarned, platformCost, transferAndNegAdj, netInviteExcess,
+				netEarned, transferAndNegAdj, netInviteExcess,
 				withdrawals, commRedeemCodes, unrebatedCommTransfers,
 			))
 	}
@@ -994,8 +994,8 @@ func TestAffiliateRepo_AccrueSubsiteOwnerOfflineRebate_CommissionAntiLoopGates(t
 		mock.ExpectQuery(`SELECT debt_balance::text FROM subsite_wallets WHERE subsite_id = \$1 FOR UPDATE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"debt_balance"}).AddRow("0.00000000"))
-		// Real non-selfop earned=150, platform_cost=300 -> eligibleBase=150; excludes own currentRefID so otherCommTransfers=0 -> headroom=150 >= 35 -> $1.05 rebate!
-		expectCommissionHeadroomQueries(mock, 7, 10, "subsite-xfer-comm:7:101:c35", "150.00000000", "300.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000")
+		// Real thawed earned=150 -> eligibleBase=150; excludes own currentRefID so otherCommTransfers=0 -> headroom=150 >= 35 -> $1.05 rebate!
+		expectCommissionHeadroomQueries(mock, 7, 10, "subsite-xfer-comm:7:101:c35", "150.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000")
 		expectTargetHeadroom(mock, 7, 10, 101, "35.00000000", "0.00000000", "0.00000000", "0.00000000")
 		mock.ExpectExec(`UPDATE user_affiliates SET aff_history_quota = aff_history_quota \+ \$1, updated_at = NOW\(\) WHERE user_id = \$2`).
 			WithArgs("1.05000000", int64(10)).
@@ -1046,10 +1046,10 @@ func TestAffiliateRepo_AccrueSubsiteOwnerOfflineRebate_CommissionAntiLoopGates(t
 		mock.ExpectQuery(`SELECT debt_balance::text FROM subsite_wallets WHERE subsite_id = \$1 FOR UPDATE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"debt_balance"}).AddRow("0.00000000"))
-		// Earned $1000 non-selfop, transferred $1000 via subsite-xfer-comm:7:101:prior then clawed back to users[owner].balance
+		// Earned $1000 thawed commission, transferred $1000 via subsite-xfer-comm:7:101:prior then clawed back to users[owner].balance
 		// (sofr.reversed_principal = 1000 -> legacy=0, BUT subsite_commission_ledger retains the $1000 subsite-xfer-comm debit!).
-		// Next attempt to transfer $1000 of self-op/affiliate_rebate commission sees otherCommTransfers=1000 -> headroom = 0!
-		expectCommissionHeadroomQueries(mock, 7, 10, "subsite-xfer-comm:7:102:launder", "1000.00000000", "1000.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000", "1000.00000000", "0.00000000")
+		// Next attempt to transfer $1000 sees otherCommTransfers=1000 -> headroom = 0!
+		expectCommissionHeadroomQueries(mock, 7, 10, "subsite-xfer-comm:7:102:launder", "1000.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000", "1000.00000000", "0.00000000")
 		mock.ExpectCommit()
 
 		res, err := repo.AccrueSubsiteOwnerOfflineRebate(ctx, service.AffiliateSubsiteOwnerOfflineRebateRepoInput{
@@ -1077,8 +1077,8 @@ func TestAffiliateRepo_AccrueSubsiteOwnerOfflineRebate_CommissionAntiLoopGates(t
 		mock.ExpectQuery(`SELECT debt_balance::text FROM subsite_wallets WHERE subsite_id = \$1 FOR UPDATE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"debt_balance"}).AddRow("0.00000000"))
-		// earned=100, platform_cost=100, commRedeemCodes=70 -> headroom=30 -> $100 transfer capped to $30 ($0.90 rebate)!
-		expectCommissionHeadroomQueries(mock, 7, 10, "subsite-xfer-comm:7:101:after-redeem", "100.00000000", "100.00000000", "0.00000000", "0.00000000", "0.00000000", "70.00000000", "0.00000000", "0.00000000")
+		// earned=100, commRedeemCodes=70 -> headroom=30 -> $100 transfer capped to $30 ($0.90 rebate)!
+		expectCommissionHeadroomQueries(mock, 7, 10, "subsite-xfer-comm:7:101:after-redeem", "100.00000000", "0.00000000", "0.00000000", "0.00000000", "70.00000000", "0.00000000", "0.00000000")
 		expectTargetHeadroom(mock, 7, 10, 101, "100.00000000", "0.00000000", "0.00000000", "0.00000000")
 		mock.ExpectExec(`UPDATE user_affiliates SET aff_history_quota = aff_history_quota \+ \$1`).
 			WithArgs("0.90000000", int64(10)).
@@ -1126,8 +1126,8 @@ func TestAffiliateRepo_AccrueSubsiteOwnerOfflineRebate_CommissionAntiLoopGates(t
 		mock.ExpectQuery(`SELECT debt_balance::text FROM subsite_wallets WHERE subsite_id = \$1 FOR UPDATE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"debt_balance"}).AddRow("0.00000000"))
-		// earned=100, platform_cost=100, netInviteExcess=60 -> headroom=40 -> $100 transfer capped to $40 ($1.20 rebate)!
-		expectCommissionHeadroomQueries(mock, 7, 10, "subsite-xfer-comm:7:101:after-excess", "100.00000000", "100.00000000", "0.00000000", "60.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000")
+		// earned=100, netInviteExcess=60 -> headroom=40 -> $100 transfer capped to $40 ($1.20 rebate)!
+		expectCommissionHeadroomQueries(mock, 7, 10, "subsite-xfer-comm:7:101:after-excess", "100.00000000", "0.00000000", "60.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000")
 		expectTargetHeadroom(mock, 7, 10, 101, "100.00000000", "0.00000000", "0.00000000", "0.00000000")
 		mock.ExpectExec(`UPDATE user_affiliates SET aff_history_quota = aff_history_quota \+ \$1`).
 			WithArgs("1.20000000", int64(10)).
@@ -1165,36 +1165,36 @@ func TestAffiliateRepo_AccrueSubsiteOwnerOfflineRebate_CommissionAntiLoopGates(t
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("Gate (b) Anti-High-Markup Wash-Trading Cap: 1000x markup (earned=999, platform_cost=1) caps principal to $1.00 ($0.03 rebate)", func(t *testing.T) {
+	t.Run("Issue #491: High-markup / self-operated thawed commission earns full 3% rebate uncapped by platform_cost", func(t *testing.T) {
 		repo, mock := newMockAffiliateRepo(t)
 		mock.ExpectBegin()
 		expectLocksAndLiveElig(mock, 7, 10, 101)
 		mock.ExpectQuery(`SELECT 1 FROM subsite_owner_funding_rebates WHERE source_type = \$1 AND source_ref_id = \$2 LIMIT 1`).
-			WithArgs("sub_user_transfer", "comm:subsite-xfer-comm:7:101:wash1000x").
+			WithArgs("sub_user_transfer", "comm:subsite-xfer-comm:7:101:full999").
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}))
 		mock.ExpectQuery(`SELECT debt_balance::text FROM subsite_wallets WHERE subsite_id = \$1 FOR UPDATE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"debt_balance"}).AddRow("0.00000000"))
-		// 1000x markup: netEarned=999.00, platformCost=1.00 -> LEAST(999, 1) = 1.00 -> rebate = $0.03 (strictly net-negative vs $1.00 platform cost!).
-		expectCommissionHeadroomQueries(mock, 7, 10, "subsite-xfer-comm:7:101:wash1000x", "999.00000000", "1.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000")
+		// Issue #491: netEarned=999.00 (high-markup or self-operated thawed commission) earns full 3% rebate ($29.97) with zero platform_cost cap.
+		expectCommissionHeadroomQueries(mock, 7, 10, "subsite-xfer-comm:7:101:full999", "999.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000")
 		expectTargetHeadroom(mock, 7, 10, 101, "999.00000000", "0.00000000", "0.00000000", "0.00000000")
 		mock.ExpectExec(`UPDATE user_affiliates SET aff_history_quota = aff_history_quota \+ \$1`).
-			WithArgs("0.03000000", int64(10)).
+			WithArgs("29.97000000", int64(10)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectQuery(`(?s)INSERT INTO user_affiliate_ledger.*'accrue'`).
-			WithArgs(int64(10), "0.03000000", int64(101), 72, int64(7)).
+			WithArgs(int64(10), "29.97000000", int64(101), 72, int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "frozen_until"}).AddRow(int64(7102), frozenAt))
 		mock.ExpectQuery(`(?s)INSERT INTO subsite_owner_funding_rebates`).
-			WithArgs(int64(7), int64(10), int64(101), "sub_user_transfer", "comm:subsite-xfer-comm:7:101:wash1000x", "1.00000000", "3.0000", "0.03000000", int64(7102), frozenAt).
+			WithArgs(int64(7), int64(10), int64(101), "sub_user_transfer", "comm:subsite-xfer-comm:7:101:full999", "999.00000000", "3.0000", "29.97000000", int64(7102), frozenAt).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(8102)))
 		mock.ExpectQuery(`SELECT frozen_commission::text, available_commission::text, debt_balance::text, total_earned::text FROM subsite_wallets WHERE subsite_id = \$1$`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"frozen", "avail", "debt", "earned"}).AddRow("0.00000000", "0.00000000", "0.00000000", "999.00000000"))
 		mock.ExpectQuery(`(?s)INSERT INTO subsite_commission_ledger.*RETURNING id`).
-			WithArgs(int64(7), service.SubsiteLedgerSourceSubsiteInviteRebate, "aff:accrue:7102", int64(101), nil, service.SubsiteCommissionFundingScopeAffiliate, "0.03000000", service.SubsiteLedgerStatusFrozen, frozenAt.UTC(), sqlmock.AnyArg()).
+			WithArgs(int64(7), service.SubsiteLedgerSourceSubsiteInviteRebate, "aff:accrue:7102", int64(101), nil, service.SubsiteCommissionFundingScopeAffiliate, "29.97000000", service.SubsiteLedgerStatusFrozen, frozenAt.UTC(), sqlmock.AnyArg()).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(9102)))
 		mock.ExpectExec(`(?s)UPDATE subsite_wallets\s+SET frozen_commission = \$1,\s+total_earned = \$2`).
-			WithArgs("0.03000000", "999.03000000", int64(7)).
+			WithArgs("29.97000000", "1028.97000000", int64(7)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectCommit()
 
@@ -1202,15 +1202,15 @@ func TestAffiliateRepo_AccrueSubsiteOwnerOfflineRebate_CommissionAntiLoopGates(t
 			SubsiteID: 7, OwnerUserID: 10, TargetUserID: 101,
 			FundingSource: "commission",
 			SourceType:    service.SubsiteOwnerRebateSourceSubUserTransfer,
-			SourceRefID:   "subsite-xfer-comm:7:101:wash1000x",
+			SourceRefID:   "subsite-xfer-comm:7:101:full999",
 			Principal:     decimal.NewFromInt(999),
 			RatePercent:   3.0,
 			FreezeHours:   72,
 		})
 		require.NoError(t, err)
 		require.True(t, res.Applied)
-		require.InDelta(t, 1.0, res.RebatedPrincipal, 1e-9)
-		require.InDelta(t, 0.03, res.RebateAmount, 1e-9)
+		require.InDelta(t, 999.0, res.RebatedPrincipal, 1e-9)
+		require.InDelta(t, 29.97, res.RebateAmount, 1e-9)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
@@ -1225,7 +1225,7 @@ func TestAffiliateRepo_AccrueSubsiteOwnerOfflineRebate_CommissionAntiLoopGates(t
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"debt_balance"}).AddRow("0.00000000"))
 		// Already earned 100 real commission and transferred 100 via prior subsite-xfer-comm; the $3 affiliate rebate credit is excluded from netEarned -> headroom = 100 - 100 = 0!
-		expectCommissionHeadroomQueries(mock, 7, 10, "subsite-xfer-comm:7:101:rebate-loop", "100.00000000", "200.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000", "100.00000000", "0.00000000")
+		expectCommissionHeadroomQueries(mock, 7, 10, "subsite-xfer-comm:7:101:rebate-loop", "100.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000", "100.00000000", "0.00000000")
 		mock.ExpectCommit()
 
 		res, err := repo.AccrueSubsiteOwnerOfflineRebate(ctx, service.AffiliateSubsiteOwnerOfflineRebateRepoInput{
@@ -1243,24 +1243,24 @@ func TestAffiliateRepo_AccrueSubsiteOwnerOfflineRebate_CommissionAntiLoopGates(t
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("Gate (a) Self-operated only / zero platform cost short-circuits to 0 rebate", func(t *testing.T) {
+	t.Run("Gate (a) Zero thawed consumption commission short-circuits to 0 rebate", func(t *testing.T) {
 		repo, mock := newMockAffiliateRepo(t)
 		mock.ExpectBegin()
 		expectLocksAndLiveElig(mock, 7, 10, 101)
 		mock.ExpectQuery(`SELECT 1 FROM subsite_owner_funding_rebates WHERE source_type = \$1 AND source_ref_id = \$2 LIMIT 1`).
-			WithArgs("sub_user_transfer", "comm:subsite-xfer-comm:7:101:selfop").
+			WithArgs("sub_user_transfer", "comm:subsite-xfer-comm:7:101:zero-thawed").
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}))
 		mock.ExpectQuery(`SELECT debt_balance::text FROM subsite_wallets WHERE subsite_id = \$1 FOR UPDATE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"debt_balance"}).AddRow("0.00000000"))
-		expectCommissionHeadroomQueries(mock, 7, 10, "subsite-xfer-comm:7:101:selfop", "0.00000000", "0.00000000", "", "", "", "", "", "")
+		expectCommissionHeadroomQueries(mock, 7, 10, "subsite-xfer-comm:7:101:zero-thawed", "0.00000000", "", "", "", "", "", "")
 		mock.ExpectCommit()
 
 		res, err := repo.AccrueSubsiteOwnerOfflineRebate(ctx, service.AffiliateSubsiteOwnerOfflineRebateRepoInput{
 			SubsiteID: 7, OwnerUserID: 10, TargetUserID: 101,
 			FundingSource: "commission",
 			SourceType:    service.SubsiteOwnerRebateSourceSubUserTransfer,
-			SourceRefID:   "subsite-xfer-comm:7:101:selfop",
+			SourceRefID:   "subsite-xfer-comm:7:101:zero-thawed",
 			Principal:     decimal.NewFromInt(100),
 			RatePercent:   3.0,
 			FreezeHours:   72,
@@ -1280,8 +1280,8 @@ func TestAffiliateRepo_AccrueSubsiteOwnerOfflineRebate_CommissionAntiLoopGates(t
 		mock.ExpectQuery(`SELECT debt_balance::text FROM subsite_wallets WHERE subsite_id = \$1 FOR UPDATE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"debt_balance"}).AddRow("0.00000000"))
-		// earned=200, platform_cost=250 -> eligibleBase=200; transfer_to_balance=80, non_rejected_withdrawals=90, others=0 -> headroom=30 -> rebate = 30 * 3% = 0.90!
-		expectCommissionHeadroomQueries(mock, 7, 10, "subsite-xfer-comm:7:101:outflows", "200.00000000", "250.00000000", "80.00000000", "0.00000000", "90.00000000", "0.00000000", "0.00000000", "0.00000000")
+		// earned=200 -> eligibleBase=200; transfer_to_balance=80, non_rejected_withdrawals=90, others=0 -> headroom=30 -> rebate = 30 * 3% = 0.90!
+		expectCommissionHeadroomQueries(mock, 7, 10, "subsite-xfer-comm:7:101:outflows", "200.00000000", "80.00000000", "0.00000000", "90.00000000", "0.00000000", "0.00000000", "0.00000000")
 		expectTargetHeadroom(mock, 7, 10, 101, "100.00000000", "0.00000000", "0.00000000", "0.00000000")
 		mock.ExpectExec(`UPDATE user_affiliates SET aff_history_quota = aff_history_quota \+ \$1`).
 			WithArgs("0.90000000", int64(10)).
@@ -1378,7 +1378,7 @@ func TestAffiliateRepo_AccrueSubsiteOwnerOfflineRebate_CommissionAntiLoopGates(t
 		mock.ExpectQuery(`SELECT debt_balance::text FROM subsite_wallets WHERE subsite_id = \$1 FOR UPDATE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"debt_balance"}).AddRow("0.00000000"))
-		expectCommissionHeadroomQueries(mock, 7, 10, "subsite-xfer-comm:7:101:race-clawback", "200.00000000", "200.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000")
+		expectCommissionHeadroomQueries(mock, 7, 10, "subsite-xfer-comm:7:101:race-clawback", "200.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000")
 		// Transfer was 100, clawback already returned 100 -> targetOwnerNetFunded = 0 -> accrues 0!
 		expectTargetHeadroom(mock, 7, 10, 101, "100.00000000", "0.00000000", "100.00000000", "0.00000000")
 		mock.ExpectCommit()
@@ -1500,7 +1500,7 @@ func TestAffiliateRepo_AccrueSubsiteOwnerOfflineRebate_CommissionAntiLoopGates(t
 		mock.ExpectQuery(`SELECT debt_balance::text FROM subsite_wallets WHERE subsite_id = \$1 FOR UPDATE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"debt_balance"}).AddRow("0.00000000"))
-		expectCommissionHeadroomQueries(mock, 7, 10, "subsite-xfer-comm:7:101:race-dup", "100.00000000", "100.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000")
+		expectCommissionHeadroomQueries(mock, 7, 10, "subsite-xfer-comm:7:101:race-dup", "100.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000")
 		expectTargetHeadroom(mock, 7, 10, 101, "100.00000000", "0.00000000", "0.00000000", "0.00000000")
 		mock.ExpectExec(`UPDATE user_affiliates SET aff_history_quota = aff_history_quota \+ \$1`).
 			WithArgs("3.00000000", int64(10)).
@@ -1569,8 +1569,8 @@ func TestAffiliateRepo_AccrueSubsiteOwnerOfflineRebate_CommissionAntiLoopGates(t
 		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 			WithArgs(int64(10)).
 			WillReturnRows(sqlmock.NewRows([]string{"aff_quota", "aff_frozen_quota", "aff_history_quota"}).AddRow(0.0, 0.0, 3.0))
-		// Order refund dropped non-selfop earned commission from $100 to $60, plus $20 unrebated commission transfer -> backing = $40 -> excess = $60 ($1.80 rebate)!
-		expectCommissionActiveBackingQuery(mock, 7, "60.00000000", "100.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000", "20.00000000")
+		// Order refund dropped thawed earned commission from $100 to $60, plus $20 unrebated commission transfer -> backing = $40 -> excess = $60 ($1.80 rebate)!
+		expectCommissionActiveBackingQuery(mock, 7, "60.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000", "20.00000000")
 		mock.ExpectQuery(`(?s)WITH matured_rows AS`).
 			WithArgs(int64(10)).
 			WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(0.0))
@@ -1737,11 +1737,14 @@ INSERT INTO groups (id, subsite_id) VALUES (1, NULL);
 
 	evalHeadroom := func(t *testing.T, db *sql.DB, subsiteID, ownerID int64, currentRef string) decimal.Decimal {
 		t.Helper()
-		var a, b, c, d, e, f, g, h string
+		var a, c, d, e, f, g, h string
 		err := db.QueryRowContext(ctx, adaptCommissionSQLForSQLite(subsiteOwnerCommissionHeadroomSQL), subsiteID, ownerID, currentRef).
-			Scan(&a, &b, &c, &d, &e, &f, &g, &h)
+			Scan(&a, &c, &d, &e, &f, &g, &h)
 		require.NoError(t, err)
-		base := decimal.Min(parseAffiliateDecimal(a), parseAffiliateDecimal(b)).Truncate(8)
+		base := parseAffiliateDecimal(a).Truncate(8)
+		if base.IsNegative() {
+			base = decimal.Zero
+		}
 		rem := base.Sub(parseAffiliateDecimal(c)).Sub(parseAffiliateDecimal(d)).Sub(parseAffiliateDecimal(e)).
 			Sub(parseAffiliateDecimal(f)).Sub(parseAffiliateDecimal(g)).Sub(parseAffiliateDecimal(h)).Truncate(8)
 		if rem.IsNegative() {
@@ -1752,12 +1755,15 @@ INSERT INTO groups (id, subsite_id) VALUES (1, NULL);
 
 	evalBacking := func(t *testing.T, db *sql.DB, subsiteID int64) decimal.Decimal {
 		t.Helper()
-		var a, b, c, d, e, f, g string
+		var a, c, d, e, f, g string
 		err := db.QueryRowContext(ctx, adaptCommissionSQLForSQLite(subsiteOwnerCommissionBackingSQL),
 			subsiteID, service.SubsiteCommissionDropOwnerRebateAuditActionReversed).
-			Scan(&a, &b, &c, &d, &e, &f, &g)
+			Scan(&a, &c, &d, &e, &f, &g)
 		require.NoError(t, err)
-		base := decimal.Min(parseAffiliateDecimal(a), parseAffiliateDecimal(b)).Truncate(8)
+		base := parseAffiliateDecimal(a).Truncate(8)
+		if base.IsNegative() {
+			base = decimal.Zero
+		}
 		rem := base.Sub(parseAffiliateDecimal(c)).Sub(parseAffiliateDecimal(d)).Sub(parseAffiliateDecimal(e)).
 			Sub(parseAffiliateDecimal(f)).Sub(parseAffiliateDecimal(g)).Truncate(8)
 		if rem.IsNegative() {
@@ -1765,6 +1771,34 @@ INSERT INTO groups (id, subsite_id) VALUES (1, NULL);
 		}
 		return rem
 	}
+
+	t.Run("Issue #491: High-markup distributed and self-operated thawed commissions count in full while frozen and affiliate-rebate rows remain excluded", func(t *testing.T) {
+		db := openFixtureDB(t)
+		_, err := db.ExecContext(ctx, `
+INSERT INTO groups (id, subsite_id) VALUES (2, 7);
+-- High-markup distributed thawed commission: spread=500 > platform_cost=10 -> full $500 counts!
+INSERT INTO subsite_commission_ledger (subsite_id, group_id, source_type, source_ref_id, funding_scope, platform_cost, spread_amount, reversed_amount, status)
+VALUES (7, 1, 'usage', 'u:dist-high', 'personal', 10, 500, 0, 'thawed');
+-- Self-operated thawed commission: group_id=2 (subsite_id=7), platform_cost=4, spread=96 -> full $96 counts!
+INSERT INTO subsite_commission_ledger (subsite_id, group_id, source_type, source_ref_id, funding_scope, platform_cost, spread_amount, reversed_amount, status)
+VALUES (7, 2, 'usage', 'u:selfop-thawed', 'personal', 4, 96, 0, 'thawed');
+-- Frozen self-operated commission MUST NOT count yet.
+INSERT INTO subsite_commission_ledger (subsite_id, group_id, source_type, source_ref_id, funding_scope, platform_cost, spread_amount, reversed_amount, status)
+VALUES (7, 2, 'usage', 'u:selfop-frozen', 'personal', 4, 96, 0, 'frozen');
+-- Thawed affiliate rebate credit MUST NOT count (zero rebate-on-rebate loop).
+INSERT INTO subsite_commission_ledger (subsite_id, group_id, source_type, source_ref_id, funding_scope, platform_cost, spread_amount, reversed_amount, status)
+VALUES (7, NULL, 'subsite_invite_rebate', 'aff:accrue:999', 'affiliate', 0, 50, 0, 'thawed');
+`)
+		require.NoError(t, err)
+		require.Equal(t, "596.00000000", evalHeadroom(t, db, 7, 10, "subsite-xfer-comm:7:101:next").StringFixed(8))
+		require.Equal(t, "596.00000000", evalBacking(t, db, 7).StringFixed(8))
+
+		// Partial refund on self-operated row drops both headroom and backing symmetrically!
+		_, err = db.ExecContext(ctx, `UPDATE subsite_commission_ledger SET reversed_amount = 36 WHERE source_ref_id = 'u:selfop-thawed'`)
+		require.NoError(t, err)
+		require.Equal(t, "560.00000000", evalHeadroom(t, db, 7, 10, "subsite-xfer-comm:7:101:next").StringFixed(8))
+		require.Equal(t, "560.00000000", evalBacking(t, db, 7).StringFixed(8))
+	})
 
 	t.Run("Balance-funded transfers (new funding_scope=balance and legacy balance-rebated) are excluded while legacy unrebated transfers stay conservatively fenced", func(t *testing.T) {
 		db := openFixtureDB(t)

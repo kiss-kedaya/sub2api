@@ -70,7 +70,7 @@ func makeAuthPostgresMockRow(
 	rpmOverride any,
 ) []any {
 	vals := []any{
-		// 31 api_keys columns
+		// 35 api_keys columns
 		akID, now, now,
 		userID, nil, keyHash, "ak-test1", "my-key", groupID, teamID, service.StatusActive,
 		nil, nil,
@@ -80,6 +80,7 @@ func makeAuthPostgresMockRow(
 		0.0, 0.0, 0.0,
 		nil, nil, nil,
 		10, "inherit", true,
+		"", nil, "", nil,
 		// has_user + 20 user auth columns
 		hasUser,
 		userID, "u@example.com", "alice", service.StatusActive, service.RoleUser,
