@@ -20,9 +20,9 @@
     data-testid="compact-home"
     class="flex min-h-svh flex-col bg-(--app-page-bg) text-default"
   >
-    <header class="border-b border-default px-4 py-4 sm:px-6">
-      <nav class="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 sm:gap-4">
-        <div class="flex min-w-0 flex-1 items-center gap-2.5">
+    <header class="border-b border-default px-4 py-3.5 sm:px-6 sm:py-4">
+      <nav class="mx-auto flex max-w-5xl items-center justify-between gap-2.5 sm:gap-4">
+        <div class="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
           <img
             :src="siteLogo || '/logo.svg'"
             alt="Logo"
@@ -30,12 +30,12 @@
           />
           <SidebarBrandWordmark :name="siteName" variant="header" />
         </div>
-        <div class="flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2">
+        <div class="flex shrink-0 items-center justify-end gap-1 sm:gap-2">
           <LocaleSwitcher />
           <router-link
             v-if="docUrl && !docsLink.external"
             :to="docsLink.to"
-            class="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-10 sm:min-w-10"
+            class="hidden min-h-10 min-w-10 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:flex"
             :title="t('home.viewDocs')"
             :aria-label="t('home.viewDocs')"
           >
@@ -46,7 +46,7 @@
             :href="docUrl"
             target="_blank"
             rel="noopener noreferrer"
-            class="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-10 sm:min-w-10"
+            class="hidden min-h-10 min-w-10 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:flex"
             :title="t('home.viewDocs')"
             :aria-label="t('home.viewDocs')"
           >
@@ -55,20 +55,20 @@
           <router-link
             to="/docs?page=agent-setup"
             data-testid="compact-home-agent-setup"
-            class="flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-10"
+            class="hidden min-h-10 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:flex"
             :title="t('home.agentSetup.navLabel')"
           >
             <Icon name="terminal" size="md" />
-            <span class="hidden sm:inline">{{ t('home.agentSetup.navLabel') }}</span>
+            <span class="hidden md:inline">{{ t('home.agentSetup.navLabel') }}</span>
           </router-link>
           <router-link
             v-if="showModelPlazaEntry"
             to="/model-plaza"
-            class="flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-10"
+            class="hidden min-h-10 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:flex"
             :title="t('nav.modelPlaza')"
           >
             <Icon name="grid" size="md" />
-            <span class="hidden sm:inline">{{ t('nav.modelPlaza') }}</span>
+            <span class="hidden md:inline">{{ t('nav.modelPlaza') }}</span>
           </router-link>
           <button
             type="button"
@@ -82,7 +82,7 @@
           </button>
           <router-link
             :to="isAuthenticated ? dashboardPath : '/login'"
-            class="inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg bg-inverted px-4 py-2 text-sm font-medium text-inverted transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-10"
+            class="inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg bg-inverted px-3.5 py-2 text-sm font-medium text-inverted transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-10 sm:px-4"
           >
             {{ isAuthenticated ? t('home.dashboard') : t('home.login') }}
           </router-link>

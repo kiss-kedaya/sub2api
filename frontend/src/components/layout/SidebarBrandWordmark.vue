@@ -314,6 +314,44 @@ const parsed = computed(() => parseBrandWordmark(props.name))
   letter-spacing: 0.015em;
 }
 
+@media (max-width: 639px) {
+  .sidebar-brand--header .sidebar-brand-title--xl {
+    font-size: 1.25rem;
+  }
+
+  .sidebar-brand--header .sidebar-brand-title--lg {
+    font-size: 1.125rem;
+  }
+
+  .sidebar-brand--header .sidebar-brand-title--md {
+    font-size: 1.03125rem;
+  }
+
+  .sidebar-brand--header .sidebar-brand-title--sm {
+    font-size: 0.9375rem;
+  }
+
+  .sidebar-brand--header .sidebar-brand-title--cjk.sidebar-brand-title--xl {
+    font-size: 1.1875rem;
+    letter-spacing: 0.04em;
+  }
+
+  .sidebar-brand--header .sidebar-brand-title--cjk.sidebar-brand-title--lg {
+    font-size: 1.09375rem;
+    letter-spacing: 0.03em;
+  }
+
+  .sidebar-brand--header .sidebar-brand-title--cjk.sidebar-brand-title--md {
+    font-size: 1rem;
+    letter-spacing: 0.02em;
+  }
+
+  .sidebar-brand--header .sidebar-brand-title--cjk.sidebar-brand-title--sm {
+    font-size: 0.9375rem;
+    letter-spacing: 0.01em;
+  }
+}
+
 /* Hero variant: centered 30-36px sculptural display lockup for Auth & compact subsite hero */
 .sidebar-brand--hero .sidebar-brand-title {
   overflow: visible;

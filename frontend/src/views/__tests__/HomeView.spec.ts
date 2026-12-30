@@ -226,8 +226,15 @@ describe('HomeView custom and compact modes', () => {
   it('treats whitespace-only custom content as empty and selects compact mode', async () => {
     const wrapper = await mountHome({ compact_home_enabled: true, home_content: ' \n\t ' })
 
-    expect(wrapper.get('[data-testid="compact-home"]').text()).toContain('Test site')
-    expect(wrapper.get('[data-testid="compact-home-agent-setup-cta"]').attributes('href')).toBe('/docs?page=agent-setup')
+    const compact = wrapper.get('[data-testid="compact-home"]')
+    expect(compact.text()).toContain('Test site')
+    expect(compact.get('[data-testid="compact-home-agent-setup-cta"]').attributes('href')).toBe('/docs?page=agent-setup')
+    // Compact mobile navbar defers secondary links to sm+ so the artistic header wordmark never crushes on 390px viewports.
+    expect(compact.get('[data-testid="compact-home-agent-setup"]').classes()).toEqual(
+      expect.arrayContaining(['hidden', 'sm:flex']),
+    )
+    expect(compact.find('[data-brand-variant="header"]').exists()).toBe(true)
+    expect(compact.find('[data-brand-variant="hero"]').exists()).toBe(true)
   })
 
   it.each([undefined, false])('selects the default home when compact mode is %s', async (enabled) => {
