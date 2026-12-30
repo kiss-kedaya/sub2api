@@ -8761,12 +8761,19 @@ async function confirmBatchDisableUserApiKeys() {
     )
     const successIds: number[] = []
     const failedIds: number[] = []
+    const disabledAtIso = new Date().toISOString()
     settled.forEach((outcome, idx) => {
       const keyId = targetIds[idx]
       if (outcome.status === 'fulfilled') {
         successIds.push(keyId)
         const keyRow = managingUserKeys.value.find((k) => k.id === keyId)
-        if (keyRow) keyRow.status = 'disabled'
+        if (keyRow) {
+          keyRow.status = 'disabled'
+          keyRow.disable_reason = ''
+          keyRow.disabled_at = disabledAtIso
+          keyRow.can_restore = true
+          keyRow.restore_blocked_reason = ''
+        }
       } else {
         failedIds.push(keyId)
       }
@@ -8790,6 +8797,16 @@ async function confirmBatchDisableUserApiKeys() {
       t,
     )
     userApiKeySelection.removeMany(successIds)
+    if (successIds.length > 0 && managingUser.value?.id === user.id && typeof subsiteAdminAPI.listUserApiKeys === 'function') {
+      try {
+        const refreshedKeys = await subsiteAdminAPI.listUserApiKeys(user.id)
+        if (managingUser.value?.id === user.id && Array.isArray(refreshedKeys)) {
+          managingUserKeys.value = refreshedKeys
+        }
+      } catch {
+        // Local rows already reflect owner-disabled restorable state.
+      }
+    }
   } catch (error) {
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))

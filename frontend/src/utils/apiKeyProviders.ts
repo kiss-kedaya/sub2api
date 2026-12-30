@@ -11,7 +11,7 @@ export interface KeyProviderMeta {
 
 const KEY_PROVIDER_SET: ReadonlySet<string> = new Set(DEFAULT_KEY_PROVIDER_ORDER)
 
-const CN_KEYWORD_RE = /(\bqwen\b|千问|通义|国模|国产|deepseek|kimi|智谱|\bglm\b|glm[-_\d]|minimax|豆包|doubao)/i
+const CN_KEYWORD_RE = /(\bqwen(?:[-_.]?\d+(?:\.\d+)*)?\b|千问|通义|国模|国产|deepseek|kimi|智谱|\bglm\b|glm[-_\d]|minimax|豆包|doubao)/i
 const WESTERN_VENDOR_KEYWORD_RE = /(openai|\bgpt\b|codex|claude|anthropic|gemini|grok)/i
 
 /**

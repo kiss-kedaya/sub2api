@@ -2016,7 +2016,10 @@ const openCreateModal = () => {
   verificationPayload.value = null
   createAuthFactor.value = ''
   createEditModalRef.value?.resetVerification()
+  createSmartRoutingTouchedByUser.value = false
   applyDefaultSmartRoutingForCreate()
+  createSmartRoutingPendingApply.value =
+    !groupsLoaded.value || groups.value.length === 0 || !publicSettingsLoaded.value
   showCreateModal.value = true
   void apiKeySecretDialog.preload()
   void loadVerificationFactors()
@@ -2094,6 +2097,7 @@ const useKeyPlaintext = ref('')
 // opens and cached for a minute, so the key page never pays for it up front.
 const groupStatusClasses = ref<Record<number, string>>({})
 const publicSettings = ref<PublicSettings | null>(null)
+const publicSettingsLoaded = ref(false)
 const customEndpoints = ref<CustomEndpoint[]>([])
 const isHostSubsite = computed(
   () =>
@@ -2400,6 +2404,8 @@ const showDeepSeekToolInjection = computed(() =>
 )
 
 const effectivePlatformOrder = computed<string[]>(() => {
+  const local = publicSettings.value?.api_key_platform_order
+  if (Array.isArray(local) && local.length > 0) return local
   const effective = appStore.effectiveApiKeyPlatformOrder
   if (Array.isArray(effective) && effective.length > 0) return effective
   const pub = appStore.publicSettings?.api_key_platform_order
@@ -2407,6 +2413,9 @@ const effectivePlatformOrder = computed<string[]>(() => {
 })
 
 const effectiveDefaultSmartRouting = computed<boolean>(() => {
+  if (typeof publicSettings.value?.default_smart_routing_enabled === 'boolean') {
+    return publicSettings.value.default_smart_routing_enabled
+  }
   if (typeof appStore.effectiveDefaultSmartRoutingEnabled === 'boolean') {
     return appStore.effectiveDefaultSmartRoutingEnabled
   }
@@ -2442,33 +2451,64 @@ const providerGroupOptions = computed(() =>
   ),
 )
 
+const createSmartRoutingTouchedByUser = ref(false)
+const createSmartRoutingPendingApply = ref(false)
+let applyingDefaultSmartRouting = false
+
 const applyDefaultSmartRoutingForCreate = () => {
-  selectedKeyProvider.value = null
-  if (!effectiveDefaultSmartRouting.value) {
-    formData.value.smart_routing = false
-    return
-  }
-  const seenPlatforms = new Set<string>()
-  const representativeIds: number[] = []
-  for (const provider of keyProviders.value) {
-    for (const group of groups.value) {
-      if (keyProviderForGroup(group) !== provider.value) continue
-      if (!seenPlatforms.has(group.platform)) {
-        seenPlatforms.add(group.platform)
-        representativeIds.push(group.id)
+  applyingDefaultSmartRouting = true
+  try {
+    selectedKeyProvider.value = null
+    if (!effectiveDefaultSmartRouting.value) {
+      formData.value.smart_routing = false
+      return
+    }
+    const seenPlatforms = new Set<string>()
+    const representativeIds: number[] = []
+    for (const provider of keyProviders.value) {
+      for (const group of groups.value) {
+        if (keyProviderForGroup(group) !== provider.value) continue
+        if (!seenPlatforms.has(group.platform)) {
+          seenPlatforms.add(group.platform)
+          representativeIds.push(group.id)
+        }
       }
     }
-  }
-  if (representativeIds.length > 1) {
-    formData.value.smart_routing = true
-    formData.value.group_ids = representativeIds
-    formData.value.group_id = representativeIds[0]
-  } else {
-    formData.value.smart_routing = false
+    if (representativeIds.length > 1) {
+      formData.value.group_ids = representativeIds
+      formData.value.group_id = representativeIds[0]
+      formData.value.smart_routing = true
+    } else {
+      formData.value.smart_routing = false
+    }
+  } finally {
+    applyingDefaultSmartRouting = false
   }
 }
 
+watch(
+  [groupsLoaded, () => groups.value.length, publicSettingsLoaded, effectiveDefaultSmartRouting],
+  () => {
+    if (
+      !showCreateFlow.value ||
+      !createSmartRoutingPendingApply.value ||
+      createSmartRoutingTouchedByUser.value ||
+      !groupsLoaded.value
+    ) {
+      return
+    }
+    applyDefaultSmartRoutingForCreate()
+    if (publicSettingsLoaded.value) {
+      createSmartRoutingPendingApply.value = false
+    }
+  },
+)
+
 const selectKeyProvider = (provider: KeyProvider) => {
+  if (showCreateFlow.value) {
+    createSmartRoutingTouchedByUser.value = true
+    createSmartRoutingPendingApply.value = false
+  }
   selectedKeyProvider.value = provider
   if (!formData.value.smart_routing && !providerGroupOptions.value.some((option) => option.value === formData.value.group_id)) {
     formData.value.group_id = null
@@ -2507,6 +2547,10 @@ const resolveKeyGroupRow = (row: ApiKey): ApiKey => {
 watch(
   () => formData.value.smart_routing,
   (enabled) => {
+    if (!applyingDefaultSmartRouting && showCreateFlow.value) {
+      createSmartRoutingTouchedByUser.value = true
+      createSmartRoutingPendingApply.value = false
+    }
     if (enabled) {
       if (formData.value.group_ids.length === 0 && formData.value.group_id != null) {
         formData.value.group_ids = [formData.value.group_id]
@@ -2515,7 +2559,8 @@ watch(
     }
     formData.value.group_ids = formData.value.group_id != null ? [formData.value.group_id] : []
     selectedKeyProvider.value = null
-  }
+  },
+  { flush: 'sync' },
 )
 
 // 折叠状态：默认收起，关闭弹窗或只剩一条路由时复位。
@@ -2734,6 +2779,8 @@ const loadPublicSettings = async () => {
     publicSettings.value = await authAPI.getPublicSettings()
   } catch (error) {
     console.error('Failed to load public settings:', error)
+  } finally {
+    publicSettingsLoaded.value = true
   }
 }
 
@@ -3928,6 +3975,8 @@ const handleBulkDelete = async () => {
 
 const closeModals = () => {
   resetCreateValidation()
+  createSmartRoutingTouchedByUser.value = false
+  createSmartRoutingPendingApply.value = false
   smartRoutesOpen.value = false
   createAdvancedOpen.value = false
   selectedKeyProvider.value = null

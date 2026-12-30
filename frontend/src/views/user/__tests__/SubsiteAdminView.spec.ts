@@ -5049,6 +5049,44 @@ describe('SubsiteAdminView', () => {
     expect(apiMock.restoreUserApiKey).toHaveBeenCalledWith(910001, 411)
     expect(showSuccessMock).toHaveBeenCalledWith('subsiteAdmin.users.restoreKeySuccess')
 
+    // CodeRabbit #19: Batch disable updates can_restore=true consistently and avoids stale platform_locked badge
+    apiMock.listUserApiKeys.mockResolvedValueOnce([
+      {
+        id: 411,
+        name: 'Restorable Key',
+        key_prefix: 'demo-key-',
+        key_masked: 'demo-key-****1011',
+        status: 'disabled',
+        disable_reason: '',
+        can_restore: true,
+        created_at: '2026-10-02T00:00:00Z',
+      },
+      {
+        id: 412,
+        name: 'Platform Locked Key',
+        key_prefix: 'demo-key-',
+        key_masked: 'demo-key-****1012',
+        status: 'disabled',
+        disable_reason: 'Risk control lock',
+        can_restore: false,
+        restore_blocked_reason: 'platform_locked',
+        created_at: '2026-10-03T00:00:00Z',
+      },
+    ])
+    const userKeysTable = wrapper
+      .findAllComponents(DataTable)
+      .find((table) => table.find('[data-testid="copy-user-key-name-411"]').exists())
+    expect(userKeysTable).toBeDefined()
+    userKeysTable!.vm.$emit('update:selectedKeys', [411])
+    await flushPromises()
+    await wrapper.get('[data-testid="user-keys-batch-disable"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.disableUserApiKey).toHaveBeenCalledWith(910001, 411)
+    expect(wrapper.find('[data-testid="user-key-locked-badge-411"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="restore-user-key-411"]').attributes('disabled')).toBeUndefined()
+
     wrapper.unmount()
   })
 })

@@ -91,7 +91,10 @@ export default {
       walletShort: '钱包入账',
       selfOpCostShort: '自营本金',
       netShort: '预估净利',
-      breakdownRequests: '{count} 次请求'
+      breakdownRequests: '{count} 次请求',
+      costUnavailableBadge: '自营本金暂不可用',
+      costUnavailableHint: '自营上游本金统计暂时不可用，当前无法计算扣除本金后的预估净利，请稍后刷新或切回「钱包实际入账」查看。',
+      switchToWallet: '查看钱包实际入账'
     },
     trendTitle: '分润趋势',
     trendEmpty: '暂无趋势数据',
@@ -549,6 +552,7 @@ export default {
     pinTopAria: '将 {name} 置顶',
     emptyTitle: '暂无可排序分组',
     emptyDescription: '请先公开分销分组或创建自营分组后再配置渠道状态排序。',
+    maxOrderCapHint: '自定义排序最多保存前 {max} 个分组（当前共 {total} 个），超出部分将自动沿用默认顺序排列。',
     saveSuccess: '渠道状态页分组排序已保存',
     resetSuccess: '已重置为跟随分组默认排序'
   },

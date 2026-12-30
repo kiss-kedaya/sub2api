@@ -284,7 +284,24 @@ const showLoadingGrid = useDelayedLoading(loading, {
   delayMs: 180,
   hasData: () => rows.value.length > 0 || hasLoadedOnce.value,
 })
+const hasExplicitDisplayOrder = computed(() =>
+  rows.value.some((row) => typeof row.display_order === 'number' && Number.isFinite(row.display_order)),
+)
+
 const platformSections = computed(() => {
+  if (hasExplicitDisplayOrder.value) {
+    const runs: Array<{ platform: string; rows: typeof rows.value }> = []
+    for (const row of rows.value) {
+      const platform = row.platform || 'unknown'
+      const prev = runs[runs.length - 1]
+      if (prev && prev.platform === platform) {
+        prev.rows.push(row)
+      } else {
+        runs.push({ platform, rows: [row] })
+      }
+    }
+    return runs
+  }
   const grouped = new Map<string, typeof rows.value>()
   for (const row of rows.value) {
     const platform = row.platform || 'unknown'
@@ -292,27 +309,16 @@ const platformSections = computed(() => {
     current.push(row)
     grouped.set(platform, current)
   }
-  return [...grouped.entries()]
-    .map(([platform, sectionRows], originalIndex) => {
-      const sortedRows = [...sectionRows].sort(compareMonitorRows)
-      const minDisplayOrder = Math.min(...sortedRows.map(resolveRowDisplayOrder))
-      return {
-        platform,
-        rows: sortedRows,
-        minDisplayOrder,
-        originalIndex,
-      }
-    })
-    .sort((a, b) => {
-      if (a.minDisplayOrder !== b.minDisplayOrder) return a.minDisplayOrder - b.minDisplayOrder
-      return a.originalIndex - b.originalIndex
-    })
-    .map(({ platform, rows: sectionRows }) => ({
-      platform,
-      rows: sectionRows,
-    }))
+  return [...grouped.entries()].map(([platform, sectionRows]) => ({
+    platform,
+    rows: [...sectionRows].sort(compareMonitorRows),
+  }))
 })
-const layoutBlocks = computed(() => buildChannelStatusLayout(platformSections.value))
+const layoutBlocks = computed(() =>
+  buildChannelStatusLayout(platformSections.value, {
+    preserveSectionOrder: hasExplicitDisplayOrder.value,
+  }),
+)
 const timelineLength = computed(() => ({ '90m': 18, '24h': 24, '7d': 14, '30d': 30 })[filter.value.range])
 const timelineAnchorBucketStart = computed(() => {
   let latest = 0

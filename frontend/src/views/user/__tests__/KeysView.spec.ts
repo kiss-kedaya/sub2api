@@ -151,6 +151,7 @@ const messages: Record<string, string> = {
   'keys.status.expired': 'Expired',
   'keys.status.inactive': 'Inactive',
   'keys.status.quota_exhausted': 'Quota exhausted',
+  'keys.disabledReasonWithText': 'Disabled: {reason}',
   'keys.usage': 'Usage',
   'keys.deleteKey': 'Delete key',
   'common.selectedCount': '({count} selected)',
@@ -3960,6 +3961,58 @@ describe('user KeysView 创建弹窗（Quiet 流程）与页面过期守卫', ()
       expect(router.currentRoute.value.query.action).toBe('inspect')
       wrapper.unmount()
     })
+
+    it('applies default_smart_routing_enabled once loadGroups resolves after /keys?create=1 opens early', async () => {
+      let resolveGroups!: (val: unknown[]) => void
+      getAvailableGroups.mockImplementationOnce(() => new Promise((resolve) => { resolveGroups = resolve }))
+      getPublicSettings.mockResolvedValueOnce({ default_smart_routing_enabled: true })
+
+      const { wrapper } = await mountWithRouter('/keys?create=1')
+      try {
+        expect(wrapper.find('#key-form').exists()).toBe(true)
+        expect(wrapper.find('[data-test="smart-routing-editor"]').exists()).toBe(false)
+
+        resolveGroups([
+          { id: 1, name: 'Claude', platform: 'anthropic', subscription_type: 'standard', rate_multiplier: 1 },
+          { id: 2, name: 'GPT', platform: 'openai', subscription_type: 'standard', rate_multiplier: 1 },
+        ])
+        await flushPromises()
+        await nextTick()
+
+        expect(wrapper.find('[data-test="smart-routing-editor"]').exists()).toBe(true)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('preserves an explicit user smart_routing toggle if loadGroups resolves after /keys?create=1 opens early', async () => {
+      let resolveGroups!: (val: unknown[]) => void
+      getAvailableGroups.mockImplementationOnce(() => new Promise((resolve) => { resolveGroups = resolve }))
+      getPublicSettings.mockResolvedValueOnce({ default_smart_routing_enabled: true })
+
+      const { wrapper } = await mountWithRouter('/keys?create=1')
+      try {
+        const smartSwitch = wrapper.get('[data-test="key-smart-routing"]')
+        // User explicitly toggles smart routing ON then back OFF before groups finish loading
+        await smartSwitch.trigger('click')
+        await nextTick()
+        expect(wrapper.find('[data-test="smart-routing-editor"]').exists()).toBe(true)
+        await smartSwitch.trigger('click')
+        await nextTick()
+        expect(wrapper.find('[data-test="smart-routing-editor"]').exists()).toBe(false)
+
+        resolveGroups([
+          { id: 1, name: 'Claude', platform: 'anthropic', subscription_type: 'standard', rate_multiplier: 1 },
+          { id: 2, name: 'GPT', platform: 'openai', subscription_type: 'standard', rate_multiplier: 1 },
+        ])
+        await flushPromises()
+        await nextTick()
+
+        expect(wrapper.find('[data-test="smart-routing-editor"]').exists()).toBe(false)
+      } finally {
+        wrapper.unmount()
+      }
+    })
   })
 })
 
@@ -4251,10 +4304,12 @@ describe('floating dropdown clamping, scroll tracking, and reduced-motion polish
 
     const wrapper = await mountView()
     try {
-      const reasonNodes = wrapper.findAll('[data-test="key-disabled-reason"]')
-      expect(reasonNodes.length).toBeGreaterThanOrEqual(2)
-      expect(wrapper.text()).toContain('keys.disabledReasonWithText')
-      expect(wrapper.text()).toContain('keys.disabledByAdminHint')
+      const row73Reason = wrapper.get('[data-row-id="73"] [data-test="key-disabled-reason"]')
+      const row74Reason = wrapper.get('[data-row-id="74"] [data-test="key-disabled-reason"]')
+      expect(row73Reason.text()).toContain('Disabled: Suspected key leak')
+      expect(row73Reason.text()).not.toContain('keys.disabledByAdminHint')
+      expect(row74Reason.text()).toContain('keys.disabledByAdminHint')
+      expect(row74Reason.text()).not.toContain('Suspected key leak')
     } finally {
       wrapper.unmount()
     }

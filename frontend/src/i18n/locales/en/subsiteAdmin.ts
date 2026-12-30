@@ -91,7 +91,10 @@ export default {
       walletShort: 'Wallet Credited',
       selfOpCostShort: 'Self-Op Cost',
       netShort: 'Est. Net',
-      breakdownRequests: '{count} reqs'
+      breakdownRequests: '{count} reqs',
+      costUnavailableBadge: 'Self-op cost unavailable',
+      costUnavailableHint: 'Self-operated upstream cost metrics are temporarily unavailable, so net profit cannot be calculated right now. Refresh later or switch to Wallet Credited.',
+      switchToWallet: 'View Wallet Credited'
     },
     trendTitle: 'Daily Trend',
     trendEmpty: 'No trend data yet',
@@ -549,6 +552,7 @@ export default {
     pinTopAria: 'Pin {name} to top',
     emptyTitle: 'No groups available to sort',
     emptyDescription: 'Enable a distributed group or create a self-operated group first.',
+    maxOrderCapHint: 'Custom ordering saves up to the first {max} groups ({total} total). Remaining groups follow default order.',
     saveSuccess: 'Channel Status group order saved',
     resetSuccess: 'Reset to follow default group order'
   },
