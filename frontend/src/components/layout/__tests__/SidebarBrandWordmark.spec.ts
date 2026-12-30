@@ -12,20 +12,27 @@ const wordmarkSource = readFileSync(resolve(dir, '../SidebarBrandWordmark.vue'),
 const fontsCssSource = readFileSync(resolve(dir, '../../../styles/fonts.css'), 'utf8')
 const tokensCssSource = readFileSync(resolve(dir, '../../../styles/tokens.css'), 'utf8')
 
-function mountWordmark(props: { name: string; to?: string; collapsed?: boolean }) {
+function mountWordmark(props: {
+  name: string
+  to?: string
+  collapsed?: boolean
+  variant?: 'sidebar' | 'header' | 'hero'
+}) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
       { path: '/dashboard', component: { template: '<div />' } },
       { path: '/admin/dashboard', component: { template: '<div />' } },
+      { path: '/home', component: { template: '<div />' } },
       { path: '/:pathMatch(.*)*', component: { template: '<div />' } },
     ],
   })
   return mount(SidebarBrandWordmark, {
     props: {
       name: props.name,
-      to: props.to ?? '/dashboard',
+      to: props.variant && props.variant !== 'sidebar' ? props.to : (props.to ?? '/dashboard'),
       collapsed: props.collapsed ?? false,
+      variant: props.variant,
     },
     global: {
       plugins: [router],
@@ -138,6 +145,31 @@ describe('SidebarBrandWordmark component', () => {
     const cjkMonogram = cjk.get('.sidebar-brand-monogram')
     expect(cjkMonogram.text()).toBe('测')
     expect(cjkMonogram.classes()).toContain('sidebar-brand-monogram--cjk')
+  })
+
+  it('supports header and hero variants cleanly as inline spans or standalone links without duplicating CSS', async () => {
+    const headerInline = mountWordmark({ name: 'Sixoner.ai', variant: 'header' })
+    expect(headerInline.element.tagName).toBe('SPAN')
+    expect(headerInline.attributes('data-brand-variant')).toBe('header')
+    expect(headerInline.classes()).toContain('sidebar-brand--header')
+    expect(headerInline.find('a').exists()).toBe(false)
+    expect(headerInline.get('.sidebar-brand-title').text()).toBe('Sixoner.ai')
+    expect(headerInline.get('.sidebar-brand-tld').text()).toBe('.ai')
+
+    const headerLink = mountWordmark({ name: '测试分站', variant: 'header', to: '/home' })
+    const anchor = headerLink.get('a.sidebar-brand-link')
+    expect(anchor.attributes('href')).toBe('/home')
+    expect(headerLink.get('.sidebar-brand-title').classes()).toContain('sidebar-brand-title--cjk')
+    await anchor.trigger('click')
+    expect(headerLink.emitted('navigate')).toHaveLength(1)
+
+    const hero = mountWordmark({ name: 'SoGPT.app', variant: 'hero' })
+    expect(hero.element.tagName).toBe('SPAN')
+    expect(hero.attributes('data-brand-variant')).toBe('hero')
+    expect(hero.classes()).toContain('sidebar-brand--hero')
+    expect(hero.find('a').exists()).toBe(false)
+    expect(hero.get('.sidebar-brand-stem').text()).toBe('SoGPT')
+    expect(hero.get('.sidebar-brand-tld').text()).toBe('.app')
   })
 
   it('keeps self-hosted Fraunces + CJK editorial serif stack with zero external font CDNs or hardcoded brands', () => {

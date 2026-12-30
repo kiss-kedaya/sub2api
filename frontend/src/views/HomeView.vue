@@ -22,13 +22,13 @@
   >
     <header class="border-b border-default px-4 py-4 sm:px-6">
       <nav class="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 sm:gap-4">
-        <div class="flex min-w-0 flex-1 items-center gap-3">
+        <div class="flex min-w-0 flex-1 items-center gap-2.5">
           <img
             :src="siteLogo || '/logo.svg'"
             alt="Logo"
-            class="h-9 w-9 shrink-0 rounded-lg object-contain"
+            class="h-8 w-8 shrink-0 rounded-lg object-contain"
           />
-          <span class="min-w-0 truncate text-base font-semibold text-highlighted">{{ siteName }}</span>
+          <SidebarBrandWordmark :name="siteName" variant="header" />
         </div>
         <div class="flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2">
           <LocaleSwitcher />
@@ -95,9 +95,11 @@
         <img
           :src="siteLogo || '/logo.svg'"
           alt="Logo"
-          class="mx-auto mb-6 h-20 w-20 rounded-2xl object-contain"
+          class="mx-auto mb-5 h-16 w-16 rounded-2xl object-contain sm:h-20 sm:w-20"
         />
-        <h1 class="wrap-anywhere text-4xl font-semibold tracking-[-0.03em] text-highlighted md:text-5xl">{{ siteName }}</h1>
+        <h1 class="mx-auto max-w-full text-highlighted">
+          <SidebarBrandWordmark :name="siteName" variant="hero" />
+        </h1>
         <p class="mt-5 whitespace-pre-wrap wrap-anywhere text-[17px] leading-relaxed text-muted">{{ siteSubtitle }}</p>
         <div class="mt-9 flex flex-wrap items-center justify-center gap-3.5">
           <router-link
@@ -163,14 +165,14 @@
       <nav class="mx-auto flex max-w-6xl items-center justify-between gap-3">
         <router-link
           to="/home"
-          class="flex min-w-0 items-center gap-2.5 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          class="flex min-w-0 items-center gap-2.5 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
         >
           <span
-            class="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-default bg-elevated"
+            class="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-default bg-elevated"
           >
             <img :src="siteLogo || '/logo.svg'" alt="" class="h-full w-full object-contain" />
           </span>
-          <span class="min-w-0 truncate text-sm font-semibold tracking-[-0.015em] text-highlighted">{{ siteName }}</span>
+          <SidebarBrandWordmark :name="siteName" variant="header" />
         </router-link>
 
         <div class="flex shrink-0 items-center gap-1 sm:gap-2">
@@ -790,6 +792,7 @@ import Icon from '@/components/icons/Icon.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import AgentBrandIcon from '@/components/docs/AgentBrandIcon.vue'
 import LegalFooterLinks from '@/components/legal/LegalFooterLinks.vue'
+import SidebarBrandWordmark from '@/components/layout/SidebarBrandWordmark.vue'
 import { hasUnsafeControlOrBackslash, sanitizeHttpsUrl, sanitizeSupportContactText, sanitizeUrl } from '@/utils/url'
 import { sanitizeHtml } from '@/utils/sanitize'
 import { INTERNAL_DOCS_URL, resolveDocsUrl } from '@/utils/docsUrl'

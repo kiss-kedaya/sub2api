@@ -301,7 +301,7 @@ const tooltipStyle = computed(() => ({
 .v3-timeline-bars {
 	display: flex;
 	position: relative;
-	height: 18px;
+	height: 20px;
 	width: 100%;
 	gap: 5px;
 	isolation: isolate;
@@ -377,16 +377,17 @@ const tooltipStyle = computed(() => ({
 	width: max-content;
 	max-width: min(360px, calc(100vw - 32px));
 	transform: translateX(var(--tooltip-x, -50%)) translateY(var(--tooltip-y, -100%));
-	border: 1px solid rgb(255 255 255 / 0.16);
-	background: #0f172a;
-	padding: 7px 11px;
-	color: rgb(248 250 252);
-	font-size: 11px;
-	font-weight: 600;
-	line-height: 1.4;
+	border: 1px solid var(--ui-border);
+	background: var(--ui-bg);
+	padding: 8px 12px;
+	color: var(--ui-text-highlighted);
+	font-size: 11.5px;
+	font-weight: 500;
+	font-variant-numeric: tabular-nums;
+	line-height: 1.45;
 	letter-spacing: 0;
 	white-space: normal;
-	box-shadow: 0 12px 28px -8px rgb(15 23 42 / 0.42);
+	box-shadow: var(--app-shadow-popover, 0 12px 28px -8px rgb(15 23 42 / 0.16));
 	pointer-events: none;
 }
 
@@ -397,9 +398,9 @@ const tooltipStyle = computed(() => ({
 	width: 7px;
 	height: 7px;
 	transform: translateX(-50%) rotate(45deg);
-	border-right: 1px solid rgb(255 255 255 / 0.16);
-	border-bottom: 1px solid rgb(255 255 255 / 0.16);
-	background: #0f172a;
+	border-right: 1px solid var(--ui-border);
+	border-bottom: 1px solid var(--ui-border);
+	background: var(--ui-bg);
 	content: '';
 }
 
@@ -408,8 +409,8 @@ const tooltipStyle = computed(() => ({
 	bottom: auto;
 	border-right: 0;
 	border-bottom: 0;
-	border-top: 1px solid rgb(255 255 255 / 0.16);
-	border-left: 1px solid rgb(255 255 255 / 0.16);
+	border-top: 1px solid var(--ui-border);
+	border-left: 1px solid var(--ui-border);
 }
 
 .v3-timeline-tooltip.is-clamped::after {

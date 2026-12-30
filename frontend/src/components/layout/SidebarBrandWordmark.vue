@@ -1,8 +1,13 @@
 <template>
-  <div class="sidebar-brand" :class="{ 'sidebar-brand--collapsed': collapsed }">
+  <div
+    v-if="variant === 'sidebar'"
+    class="sidebar-brand sidebar-brand--sidebar"
+    :class="{ 'sidebar-brand--collapsed': collapsed }"
+    data-brand-variant="sidebar"
+  >
     <div v-if="!collapsed" class="sidebar-brand-meta">
       <router-link
-        :to="to"
+        :to="to || '/'"
         class="sidebar-brand-link sidebar-brand-title-link"
         :title="parsed.fullText"
         :aria-label="parsed.fullText"
@@ -27,7 +32,7 @@
     </div>
     <router-link
       v-else
-      :to="to"
+      :to="to || '/'"
       class="sidebar-brand-link sidebar-brand-home-link rounded-xl"
       :title="parsed.fullText"
       :aria-label="parsed.fullText"
@@ -42,17 +47,72 @@
       </span>
     </router-link>
   </div>
+
+  <span
+    v-else
+    class="sidebar-brand"
+    :class="`sidebar-brand--${variant}`"
+    :data-brand-variant="variant"
+  >
+    <router-link
+      v-if="to"
+      :to="to"
+      class="sidebar-brand-link sidebar-brand-title-link"
+      :title="parsed.fullText"
+      :aria-label="parsed.fullText"
+      @click="$emit('navigate')"
+    >
+      <span
+        class="sidebar-brand-title"
+        :class="[
+          `sidebar-brand-title--${parsed.size}`,
+          {
+            'sidebar-brand-title--domain': parsed.isDomain,
+            'sidebar-brand-title--cjk': parsed.isCjkPrimary,
+          },
+        ]"
+        :data-brand-size="parsed.size"
+        :data-brand-script="parsed.isCjkPrimary ? 'cjk' : 'latin'"
+      >
+        <span class="sidebar-brand-stem">{{ parsed.stem }}</span>
+        <span v-if="parsed.isDomain" class="sidebar-brand-tld">{{ parsed.suffix }}</span>
+      </span>
+    </router-link>
+    <span
+      v-else
+      class="sidebar-brand-title"
+      :class="[
+        `sidebar-brand-title--${parsed.size}`,
+        {
+          'sidebar-brand-title--domain': parsed.isDomain,
+          'sidebar-brand-title--cjk': parsed.isCjkPrimary,
+        },
+      ]"
+      :data-brand-size="parsed.size"
+      :data-brand-script="parsed.isCjkPrimary ? 'cjk' : 'latin'"
+    >
+      <span class="sidebar-brand-stem">{{ parsed.stem }}</span>
+      <span v-if="parsed.isDomain" class="sidebar-brand-tld">{{ parsed.suffix }}</span>
+    </span>
+  </span>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
 import { parseBrandWordmark } from '@/utils/brandWordmark'
 
-const props = defineProps<{
+export type BrandWordmarkVariant = 'sidebar' | 'header' | 'hero'
+
+const props = withDefaults(defineProps<{
   name: string
-  to: string
+  to?: string
   collapsed?: boolean
-}>()
+  variant?: BrandWordmarkVariant
+}>(), {
+  to: '',
+  collapsed: false,
+  variant: 'sidebar',
+})
 
 defineEmits<{
   navigate: []
@@ -71,6 +131,21 @@ const parsed = computed(() => parseBrandWordmark(props.name))
 
 .sidebar-brand--collapsed {
   justify-content: center;
+}
+
+.sidebar-brand--header {
+  display: inline-flex;
+  flex: 0 1 auto;
+  max-width: 100%;
+  align-items: baseline;
+}
+
+.sidebar-brand--hero {
+  display: inline-flex;
+  flex: 0 1 auto;
+  max-width: 100%;
+  justify-content: center;
+  text-align: center;
 }
 
 .sidebar-brand-meta {
@@ -185,6 +260,119 @@ const parsed = computed(() => parseBrandWordmark(props.name))
   letter-spacing: 0.015em;
 }
 
+/* Header variant: refined 20-22px editorial navbar wordmark balanced beside optional mark */
+.sidebar-brand--header .sidebar-brand-title {
+  padding-block: 1px;
+  padding-inline-end: 2px;
+}
+
+.sidebar-brand--header .sidebar-brand-title--xl {
+  font-size: 1.3125rem;
+  line-height: 1.15;
+  letter-spacing: -0.024em;
+}
+
+.sidebar-brand--header .sidebar-brand-title--lg {
+  font-size: 1.25rem;
+  line-height: 1.18;
+  letter-spacing: -0.02em;
+}
+
+.sidebar-brand--header .sidebar-brand-title--md {
+  font-size: 1.125rem;
+  line-height: 1.2;
+  letter-spacing: -0.016em;
+}
+
+.sidebar-brand--header .sidebar-brand-title--sm {
+  font-size: 1.03125rem;
+  line-height: 1.22;
+  letter-spacing: -0.014em;
+}
+
+.sidebar-brand--header .sidebar-brand-title--cjk.sidebar-brand-title--xl {
+  font-size: 1.25rem;
+  line-height: 1.18;
+  letter-spacing: 0.055em;
+}
+
+.sidebar-brand--header .sidebar-brand-title--cjk.sidebar-brand-title--lg {
+  font-size: 1.1875rem;
+  line-height: 1.2;
+  letter-spacing: 0.04em;
+}
+
+.sidebar-brand--header .sidebar-brand-title--cjk.sidebar-brand-title--md {
+  font-size: 1.09375rem;
+  line-height: 1.22;
+  letter-spacing: 0.025em;
+}
+
+.sidebar-brand--header .sidebar-brand-title--cjk.sidebar-brand-title--sm {
+  font-size: 1rem;
+  line-height: 1.24;
+  letter-spacing: 0.015em;
+}
+
+/* Hero variant: centered 30-36px sculptural display lockup for Auth & compact subsite hero */
+.sidebar-brand--hero .sidebar-brand-title {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+  padding-block: 2px;
+  padding-inline: 2px;
+}
+
+.sidebar-brand--hero .sidebar-brand-title--xl {
+  font-size: clamp(1.875rem, 6vw, 2.25rem);
+  line-height: 1.12;
+  letter-spacing: -0.03em;
+}
+
+.sidebar-brand--hero .sidebar-brand-title--lg {
+  font-size: clamp(1.6875rem, 5.2vw, 2.0625rem);
+  line-height: 1.14;
+  letter-spacing: -0.026em;
+}
+
+.sidebar-brand--hero .sidebar-brand-title--md {
+  font-size: clamp(1.5rem, 4.6vw, 1.875rem);
+  line-height: 1.18;
+  letter-spacing: -0.022em;
+}
+
+.sidebar-brand--hero .sidebar-brand-title--sm {
+  font-size: clamp(1.3125rem, 4vw, 1.625rem);
+  line-height: 1.22;
+  letter-spacing: -0.018em;
+}
+
+.sidebar-brand--hero .sidebar-brand-title--cjk.sidebar-brand-title--xl {
+  font-size: clamp(1.75rem, 5.6vw, 2.125rem);
+  line-height: 1.18;
+  letter-spacing: 0.08em;
+}
+
+.sidebar-brand--hero .sidebar-brand-title--cjk.sidebar-brand-title--lg {
+  font-size: clamp(1.5625rem, 5vw, 1.9375rem);
+  line-height: 1.2;
+  letter-spacing: 0.06em;
+}
+
+.sidebar-brand--hero .sidebar-brand-title--cjk.sidebar-brand-title--md {
+  font-size: clamp(1.4375rem, 4.4vw, 1.75rem);
+  line-height: 1.22;
+  letter-spacing: 0.04em;
+}
+
+.sidebar-brand--hero .sidebar-brand-title--cjk.sidebar-brand-title--sm {
+  font-size: clamp(1.25rem, 3.8vw, 1.5rem);
+  line-height: 1.24;
+  letter-spacing: 0.025em;
+}
+
 /* Domain suffix: refined editorial italic accented in site primary tone */
 .sidebar-brand-tld {
   font-style: italic;
@@ -201,11 +389,13 @@ const parsed = computed(() => parseBrandWordmark(props.name))
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .sidebar-brand-title-link:hover .sidebar-brand-title {
-    opacity: 0.9;
+  .sidebar-brand-title-link:hover .sidebar-brand-title,
+  a:hover > .sidebar-brand--header .sidebar-brand-title {
+    opacity: 0.88;
   }
 
-  .sidebar-brand-title-link:hover .sidebar-brand-tld {
+  .sidebar-brand-title-link:hover .sidebar-brand-tld,
+  a:hover > .sidebar-brand--header .sidebar-brand-tld {
     color: color-mix(in oklab, var(--ui-primary) 86%, var(--ui-text-highlighted));
   }
 }

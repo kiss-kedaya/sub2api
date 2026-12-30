@@ -7,7 +7,7 @@
           <span class="legal-logo rounded-xl">
             <img :src="siteLogo || '/logo.svg'" alt="" />
           </span>
-          <span class="legal-brand-name">{{ siteName }}</span>
+          <SidebarBrandWordmark :name="siteName" variant="header" />
         </RouterLink>
         <div class="legal-topbar-actions">
           <LocaleSwitcher />
@@ -66,6 +66,7 @@ import { useRoute } from 'vue-router'
 import { marked } from 'marked'
 import { useI18n } from 'vue-i18n'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
+import SidebarBrandWordmark from '@/components/layout/SidebarBrandWordmark.vue'
 import { getLocale } from '@/i18n'
 import { LEGAL_UPDATED_AT, interpolateLegalMarkdown, mergeLegalDocuments, resolveLegalDocumentId } from '@/legal/catalog'
 import { applyRouteSeoMeta, expandSeoDescription } from '@/router/seo'
@@ -341,14 +342,6 @@ html.dark .legal-grid {
   height: 100%;
   width: 100%;
   object-fit: contain;
-}
-
-.legal-brand-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.95rem;
-  font-weight: 600;
 }
 
 .legal-topbar-actions {
