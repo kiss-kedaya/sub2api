@@ -939,6 +939,9 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	if err != nil {
 		return nil, err
 	}
+	if err := ValidateVideoModelPrices(input.VideoModelPrices); err != nil {
+		return nil, err
+	}
 	group := &Group{
 		Name:                            name,
 		Description:                     input.Description,
@@ -1472,6 +1475,9 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	}
 	// nil = leave unchanged; empty map = clear per-model prices.
 	if input.VideoModelPrices != nil {
+		if err := ValidateVideoModelPrices(input.VideoModelPrices); err != nil {
+			return nil, err
+		}
 		group.VideoModelPrices = NormalizeVideoModelPrices(input.VideoModelPrices)
 	}
 	if input.WebSearchPricePerCall != nil {

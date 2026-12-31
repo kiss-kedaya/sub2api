@@ -1429,9 +1429,30 @@ func validatePricingBillingMode(pricing []ChannelModelPricing) error {
 	return nil
 }
 
+func channelVideoModelHasSeparateGroupTariff(p ChannelModelPricing) bool {
+	if p.Platform == PlatformMiniMax || p.Platform == PlatformGrok {
+		return true
+	}
+	if len(p.Models) == 0 {
+		return false
+	}
+	for _, m := range p.Models {
+		trimmed := strings.ToLower(strings.TrimSpace(m))
+		if trimmed == MiniMaxH3PriceFamily || strings.HasPrefix(trimmed, MiniMaxH3PriceFamily+"-") {
+			continue
+		}
+		if CanonicalGrokImagineVideoPriceFamily(trimmed) != "" {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func checkBillingModeRequirements(p ChannelModelPricing) error {
 	if p.BillingMode == BillingModePerRequest || p.BillingMode == BillingModeImage || p.BillingMode == BillingModeVideo {
 		hasCatchAllVideoTier := false
+		hasInputMediaVideoPricing := false
 		if p.BillingMode == BillingModeVideo && p.VideoPricing != nil {
 			for _, tier := range p.VideoPricing.DurationTiers {
 				if strings.TrimSpace(tier.Resolution) == "" && tier.DurationSeconds == 0 && tier.WithAudio == nil {
@@ -1439,8 +1460,12 @@ func checkBillingModeRequirements(p ChannelModelPricing) error {
 					break
 				}
 			}
+			if channelVideoModelHasSeparateGroupTariff(p) &&
+				(p.VideoPricing.InputImagePrice != nil || len(p.VideoPricing.InputVideoPrices) > 0) {
+				hasInputMediaVideoPricing = true
+			}
 		}
-		if p.PerRequestPrice == nil && len(p.Intervals) == 0 && !hasCatchAllVideoTier {
+		if p.PerRequestPrice == nil && len(p.Intervals) == 0 && !hasCatchAllVideoTier && !hasInputMediaVideoPricing {
 			return infraerrors.BadRequest(
 				"BILLING_MODE_MISSING_PRICE",
 				"per-request price or intervals required for per_request/image/video billing mode",

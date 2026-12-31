@@ -1010,6 +1010,7 @@ import {
   createDefaultTimePricingForm,
   formIntervalsToAPI,
   formVideoPricingToAPI,
+  hasInputMediaVideoPricingWithoutOutputBase,
   mTokToPerToken,
   perTokenToMTok,
   toNullableNumber,
@@ -1126,7 +1127,10 @@ const groupPricingToAPI = (
       ),
     }));
 
-const validateGroupModelPricing = (entries: PricingFormEntry[]): boolean => {
+const validateGroupModelPricing = (
+  entries: PricingFormEntry[],
+  platform: string,
+): boolean => {
   for (const entry of entries) {
     if (entry.models.length === 0) continue;
     const modelLabel =
@@ -1156,13 +1160,18 @@ const validateGroupModelPricing = (entries: PricingFormEntry[]): boolean => {
           tier.price != null &&
           tier.price !== "",
       ) ?? false);
+    const hasInputMediaVideoPricing = hasInputMediaVideoPricingWithoutOutputBase(
+      platform,
+      entry,
+    );
     if (
       (entry.billing_mode === "per_request" ||
         entry.billing_mode === "image" ||
         entry.billing_mode === "video") &&
       (entry.per_request_price == null || entry.per_request_price === "") &&
       (!entry.intervals || entry.intervals.length === 0) &&
-      !hasCatchAllVideoTier
+      !hasCatchAllVideoTier &&
+      !hasInputMediaVideoPricing
     ) {
       appStore.showError(
         `${modelLabel}: ${t("admin.channels.form.perRequestPriceRequired")}`,
@@ -2825,7 +2834,7 @@ const handleCreateGroup = async () => {
     !validateProfitControlForm(createForm) ||
     !validateDeepseekToolPrices(createForm) ||
     !validateOpenAITierMultipliers("create", createForm) ||
-    !validateGroupModelPricing(createForm.model_pricing)
+    !validateGroupModelPricing(createForm.model_pricing, createForm.platform)
   ) {
     return;
   }
@@ -3080,7 +3089,7 @@ const handleUpdateGroup = async () => {
     !validateProfitControlForm(editForm) ||
     !validateDeepseekToolPrices(editForm) ||
     !validateOpenAITierMultipliers("edit", editForm) ||
-    !validateGroupModelPricing(editForm.model_pricing)
+    !validateGroupModelPricing(editForm.model_pricing, editForm.platform)
   ) {
     return;
   }

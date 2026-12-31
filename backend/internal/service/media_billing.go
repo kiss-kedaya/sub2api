@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
 	"go.uber.org/zap"
 )
 
@@ -548,12 +549,89 @@ func (s *OpenAIGatewayService) mediaBillingPostUsageParams(ctx context.Context, 
 }
 
 type grokVideoBillingSnapshot struct {
-	Pending             GrokVideoPendingBilling    `json:"pending"`
-	Unit                MediaBillingIntent         `json:"unit"`
-	PerSecond           bool                       `json:"per_second"`
-	TokenBilled         bool                       `json:"token_billed,omitempty"`
-	DurationUnits       map[int]MediaBillingIntent `json:"duration_units,omitempty"`
-	StrictDurationTiers bool                       `json:"strict_duration_tiers,omitempty"`
+	Pending                  GrokVideoPendingBilling    `json:"pending"`
+	Unit                     MediaBillingIntent         `json:"unit"`
+	PerSecond                bool                       `json:"per_second"`
+	TokenBilled              bool                       `json:"token_billed,omitempty"`
+	DurationUnits            map[int]MediaBillingIntent `json:"duration_units,omitempty"`
+	StrictDurationTiers      bool                       `json:"strict_duration_tiers,omitempty"`
+	InputImageSurcharge      *MediaBillingIntent        `json:"input_image_surcharge,omitempty"`
+	InputVideoPerSecond      *MediaBillingIntent        `json:"input_video_per_second,omitempty"`
+	InputVideoConfigured     bool                       `json:"input_video_configured,omitempty"`
+	InputVideoReserveSeconds int                        `json:"input_video_reserve_seconds,omitempty"`
+}
+
+// VideoCreateAddonPricing carries create-time frozen input-image (#1503) and
+// input-reference-video (#1505) add-on parameters resolved from ChannelVideoPricing.
+type VideoCreateAddonPricing struct {
+	ImageSurcharge           float64
+	HasInputVideo            bool
+	InputVideoConfigured     bool
+	InputVideoUnitPrice      float64
+	InputVideoReserveSeconds int
+	TimeMultiplier           float64
+}
+
+// channelVideoPricingHasInputMediaAddons reports whether a channel video card
+// configures input-image surcharge (#1503) or input-reference-video pricing (#1505).
+func channelVideoPricingHasInputMediaAddons(vp *ChannelVideoPricing) bool {
+	return vp != nil && (vp.InputImagePrice != nil || len(vp.InputVideoPrices) > 0)
+}
+
+// ResolveVideoCreateAddonPricing validates and freezes create-time input-image
+// surcharge (#1503) and input-reference-video pricing (#1505) BEFORE upstream
+// submission so missing output-resolution rates fail fast and mid-flight price
+// edits never affect in-flight settlements.
+func (s *OpenAIGatewayService) ResolveVideoCreateAddonPricing(
+	ctx context.Context,
+	billingModel, upstreamModel, provider string,
+	apiKey *APIKey,
+	info GrokMediaRequestInfo,
+	pricingAt time.Time,
+) (*VideoCreateAddonPricing, error) {
+	out := &VideoCreateAddonPricing{
+		HasInputVideo:  info.HasInputVideo,
+		TimeMultiplier: 1.0,
+	}
+	if s == nil {
+		return out, nil
+	}
+	resolved := s.resolveVideoAddonChannelPricing(ctx, billingModel, upstreamModel, provider, apiKey)
+	if resolved == nil || resolved.Mode != BillingModeVideo || resolved.channelPricing == nil || resolved.channelPricing.VideoPricing == nil {
+		return out, nil
+	}
+	vp := resolved.channelPricing.VideoPricing
+	if provider != VideoProviderMiniMaxH3 || channelVideoPricingHasInputMediaAddons(vp) {
+		if tm := resolvedChannelTimeMultiplier(resolved, pricingAt); tm > 0 {
+			out.TimeMultiplier = tm
+		}
+	}
+	if img := CalculateVideoInputImageSurcharge(vp, info.TotalInputImageCount()); img.IsPositive() {
+		out.ImageSurcharge = img.InexactFloat64()
+	}
+	if info.HasInputVideo && len(vp.InputVideoPrices) > 0 {
+		if provider == VideoProviderMiniMaxH3 && info.ResolutionErr != nil {
+			return nil, info.ResolutionErr
+		}
+		effectiveRes := NormalizeVideoBillingResolutionForProvider(provider, billingModel, info.Resolution)
+		unitPrice, configured, matched := LookupInputVideoUnitPrice(vp, provider, billingModel, info.Resolution)
+		if configured && !matched {
+			return nil, fmt.Errorf("input video price is not configured for output resolution %q", effectiveRes)
+		}
+		if configured && matched {
+			reserveSec := 0
+			if vp.InputVideoReserveSeconds != nil && *vp.InputVideoReserveSeconds > 0 {
+				reserveSec = *vp.InputVideoReserveSeconds
+			}
+			if unitPrice > 0 && reserveSec <= 0 {
+				return nil, fmt.Errorf("input_video_reserve_seconds must be greater than 0 when input_video_prices has a positive rate")
+			}
+			out.InputVideoConfigured = true
+			out.InputVideoUnitPrice = unitPrice
+			out.InputVideoReserveSeconds = reserveSec
+		}
+	}
+	return out, nil
 }
 
 func asyncVideoMaxDurationSecondsForProvider(provider string) int {
@@ -658,16 +736,52 @@ func (s *OpenAIGatewayService) collectAsyncVideoTierDurations(ctx context.Contex
 	return out
 }
 
-func scaleVideoMediaIntent(unit MediaBillingIntent, factor float64, seconds int) MediaBillingIntent {
-	i := unit
+type videoMediaIntentTerm struct {
+	intent MediaBillingIntent
+	factor float64
+}
+
+func combineVideoMediaIntents(base MediaBillingIntent, baseFactor float64, seconds int, extras ...videoMediaIntentTerm) MediaBillingIntent {
+	i := base
+	terms := make([]videoMediaIntentTerm, 0, 1+len(extras))
+	terms = append(terms, videoMediaIntentTerm{intent: base, factor: baseFactor})
+	terms = append(terms, extras...)
+
+	var rawSums [5]float64
+	for n := range rawSums {
+		sumDec := decimal.Zero
+		for _, t := range terms {
+			if t.factor != 0 && t.intent.RawAmounts[n] != 0 {
+				sumDec = sumDec.Add(decimal.NewFromFloat(t.intent.RawAmounts[n]).Mul(decimal.NewFromFloat(t.factor)))
+			}
+		}
+		rawSums[n] = sumDec.InexactFloat64()
+	}
+	i.RawAmounts = rawSums
 	for n, amount := range []*float64{&i.Command.BalanceCost, &i.Command.SubscriptionCost, &i.Command.APIKeyQuotaCost,
 		&i.Command.APIKeyRateLimitCost, &i.Command.AccountQuotaCost} {
-		*amount = QuantizeUsageBillingAmount(unit.RawAmounts[n] * factor)
+		*amount = QuantizeUsageBillingAmount(rawSums[n])
 	}
-	for _, amount := range []*float64{&i.Usage.InputCost, &i.Usage.OutputCost, &i.Usage.ImageInputCost, &i.Usage.ImageOutputCost,
-		&i.Usage.CacheCreationCost, &i.Usage.CacheReadCost, &i.Usage.TotalCost, &i.Usage.ActualCost} {
-		*amount *= factor
+
+	sumField := func(extract func(MediaBillingIntent) float64) float64 {
+		sumDec := decimal.Zero
+		for _, t := range terms {
+			v := extract(t.intent)
+			if t.factor != 0 && v != 0 {
+				sumDec = sumDec.Add(decimal.NewFromFloat(v).Mul(decimal.NewFromFloat(t.factor)))
+			}
+		}
+		return sumDec.InexactFloat64()
 	}
+	i.Usage.InputCost = sumField(func(m MediaBillingIntent) float64 { return m.Usage.InputCost })
+	i.Usage.OutputCost = sumField(func(m MediaBillingIntent) float64 { return m.Usage.OutputCost })
+	i.Usage.ImageInputCost = sumField(func(m MediaBillingIntent) float64 { return m.Usage.ImageInputCost })
+	i.Usage.ImageOutputCost = sumField(func(m MediaBillingIntent) float64 { return m.Usage.ImageOutputCost })
+	i.Usage.CacheCreationCost = sumField(func(m MediaBillingIntent) float64 { return m.Usage.CacheCreationCost })
+	i.Usage.CacheReadCost = sumField(func(m MediaBillingIntent) float64 { return m.Usage.CacheReadCost })
+	i.Usage.TotalCost = sumField(func(m MediaBillingIntent) float64 { return m.Usage.TotalCost })
+	i.Usage.ActualCost = sumField(func(m MediaBillingIntent) float64 { return m.Usage.ActualCost })
+
 	if i.SubsiteSelfOperated && i.SubsiteFundingMode == SubsiteFundingModeBonusOnly {
 		i.Command.SubsiteBonusCost = i.Command.BalanceCost
 		i.Command.BalanceCost = 0
@@ -676,10 +790,24 @@ func scaleVideoMediaIntent(unit MediaBillingIntent, factor float64, seconds int)
 	} else {
 		i.Usage.ActualCost = i.Command.BalanceCost + i.Command.SubscriptionCost
 	}
-	if i.Usage.AccountStatsCost != nil {
-		value := *i.Usage.AccountStatsCost * factor
-		i.Usage.AccountStatsCost = &value
+
+	hasAccountStats := false
+	accountStatsSum := decimal.Zero
+	for _, t := range terms {
+		if t.intent.Usage.AccountStatsCost != nil {
+			hasAccountStats = true
+			if t.factor != 0 && *t.intent.Usage.AccountStatsCost != 0 {
+				accountStatsSum = accountStatsSum.Add(decimal.NewFromFloat(*t.intent.Usage.AccountStatsCost).Mul(decimal.NewFromFloat(t.factor)))
+			}
+		}
 	}
+	if hasAccountStats {
+		value := accountStatsSum.InexactFloat64()
+		i.Usage.AccountStatsCost = &value
+	} else {
+		i.Usage.AccountStatsCost = nil
+	}
+
 	i.Usage.VideoDurationSeconds = &seconds
 	if i.Command.TeamID != nil && *i.Command.TeamID > 0 {
 		i.Command.TeamUsageTotalCost = i.Usage.TotalCost
@@ -688,6 +816,10 @@ func scaleVideoMediaIntent(unit MediaBillingIntent, factor float64, seconds int)
 	i.Command.RequestFingerprint = ""
 	i.Command.Normalize()
 	return i
+}
+
+func scaleVideoMediaIntent(unit MediaBillingIntent, factor float64, seconds int) MediaBillingIntent {
+	return combineVideoMediaIntents(unit, factor, seconds)
 }
 
 // AsyncVideoTokenBilled reports whether an asynchronous video model is charged
@@ -715,16 +847,16 @@ func (s *OpenAIGatewayService) AsyncVideoTokenBilled(ctx context.Context, provid
 }
 
 // hasExplicitFreeMiniMaxH3Price reports whether the group's MiniMax-H3 tariff
-// explicitly quotes $0 for seconds via QuoteMiniMaxH3Video (e.g.
-// minimax-h3: {"per_request": 0}). Missing/invalid pricing returns false.
-func hasExplicitFreeMiniMaxH3Price(apiKey *APIKey, seconds int) bool {
+// explicitly quotes $0 for (seconds, resolution) via QuoteMiniMaxH3Video (e.g.
+// minimax-h3: {"per_request": 0} or {"768p": 0}). Missing/invalid pricing returns false.
+func hasExplicitFreeMiniMaxH3Price(apiKey *APIKey, seconds int, resolution string) bool {
 	if apiKey == nil || apiKey.Group == nil || len(apiKey.Group.VideoModelPrices) == 0 {
 		return false
 	}
-	quote, err := QuoteMiniMaxH3Video(apiKey.Group.VideoModelPrices, seconds)
+	quote, err := QuoteMiniMaxH3Video(apiKey.Group.VideoModelPrices, seconds, resolution)
 	if err != nil {
 		normalized := NormalizeVideoModelPrices(apiKey.Group.VideoModelPrices)
-		quote, err = QuoteMiniMaxH3Video(normalized, seconds)
+		quote, err = QuoteMiniMaxH3Video(normalized, seconds, resolution)
 	}
 	return err == nil && quote == 0
 }
@@ -741,10 +873,73 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 	result.RequestID = "grok-video-pending:" + uuid.NewString()
 	result.ResponseID = result.RequestID
 	billingModel := firstNonEmptyString(pending.BillingModel, pending.Model, result.BillingModel, result.Model)
+	upstreamModel := firstNonEmptyString(pending.UpstreamModel, result.UpstreamModel)
 	result.VideoCount, result.VideoDurationSeconds = 1, 1
 	result.VideoProvider = pending.Provider
-	result.VideoResolution = NormalizeVideoBillingResolutionForModel(billingModel, pending.VideoResolution)
+	result.VideoResolution = NormalizeVideoBillingResolutionForProvider(pending.Provider, billingModel, pending.VideoResolution)
 	result.VideoWithAudio = pending.VideoWithAudio
+	// Clear input media fields on the output-video probe result so output-video
+	// unit/duration scaling stays strictly proportional to output duration while
+	// image surcharge (#1503) and input reference video (#1505) are frozen as
+	// independent additive intents.
+	result.VideoInputImageCount = 0
+	result.VideoInputImageSurcharge = nil
+	result.VideoHasInputVideo = false
+	result.VideoInputSeconds = nil
+	result.VideoInputReserveSeconds = 0
+	result.VideoInputUnitPrice = nil
+	result.VideoTimeMultiplier = nil
+	result.VideoAddonsFrozen = false
+	result.videoDirectComponentCost = nil
+
+	// Resolve and freeze input-image surcharge (#1503) and input-video pricing (#1505)
+	// if not already pre-resolved on pending (covers both handler & direct service callers).
+	timeMult := 1.0
+	if pending.VideoTimeMultiplier != nil && *pending.VideoTimeMultiplier > 0 {
+		timeMult = *pending.VideoTimeMultiplier
+	}
+	imageSurcharge := 0.0
+	if pending.VideoInputImageSurcharge != nil && *pending.VideoInputImageSurcharge > 0 {
+		imageSurcharge = *pending.VideoInputImageSurcharge
+	}
+	inputVideoConfigured := pending.InputVideoConfigured
+	inputVideoUnitPrice := 0.0
+	if pending.InputVideoUnitPrice != nil && *pending.InputVideoUnitPrice >= 0 {
+		inputVideoUnitPrice = *pending.InputVideoUnitPrice
+	}
+	inputVideoReserveSeconds := pending.InputVideoReserveSeconds
+	if !pending.VideoAddonsFrozen {
+		addon, addonErr := s.ResolveVideoCreateAddonPricing(ctx, billingModel, upstreamModel, pending.Provider, input.APIKey, GrokMediaRequestInfo{
+			Model:           billingModel,
+			Resolution:      pending.VideoResolution,
+			DurationSeconds: pending.VideoDurationSeconds,
+			WithAudio:       pending.VideoWithAudio,
+			InputImageCount: pending.VideoInputImageCount,
+			HasInputVideo:   pending.HasInputVideo,
+		}, input.PricingAt)
+		if addonErr != nil {
+			return nil, addonErr
+		}
+		if addon != nil {
+			timeMult = addon.TimeMultiplier
+			imageSurcharge = addon.ImageSurcharge
+			inputVideoConfigured = addon.InputVideoConfigured
+			inputVideoUnitPrice = addon.InputVideoUnitPrice
+			inputVideoReserveSeconds = addon.InputVideoReserveSeconds
+			pending.VideoAddonsFrozen = true
+			imgVal := imageSurcharge
+			pending.VideoInputImageSurcharge = &imgVal
+			if inputVideoConfigured {
+				pending.InputVideoConfigured = true
+				v := inputVideoUnitPrice
+				pending.InputVideoUnitPrice = &v
+				pending.InputVideoReserveSeconds = inputVideoReserveSeconds
+			}
+			tmVal := timeMult
+			pending.VideoTimeMultiplier = &tmVal
+		}
+	}
+
 	// Ark reports completion tokens on completion, but the tariff decides the
 	// billed unit. Forcing token billing would reject per_request / video cards
 	// at submission time and made Seedance impossible to price per task/second.
@@ -754,7 +949,26 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 		result.Usage = OpenAIUsage{OutputTokens: 1}
 	}
 	if pending.Provider == VideoProviderMiniMaxH3 {
-		result.MiniMaxH3BaseCost = pending.MiniMaxH3BaseCost
+		// Output video base cost for MiniMax-H3 multiplies by channel timeMult
+		// (default 1.0) while image surcharge (#1503) stays independent of timeMult.
+		outputBase := decimal.NewFromFloat(*pending.MiniMaxH3BaseCost)
+		if timeMult != 1 {
+			outputBase = outputBase.Mul(decimal.NewFromFloat(timeMult))
+		}
+		outputCost := outputBase.InexactFloat64()
+		result.MiniMaxH3BaseCost = &outputCost
+		one := 1.0
+		result.VideoTimeMultiplier = &one
+		result.VideoAddonsFrozen = true
+	} else if !tokenBilled {
+		// Freeze the create-time channel time multiplier onto the output probe
+		// (with zero add-ons since add-ons are priced as separate intents) so
+		// output and input-video intents cannot drift across a time-pricing boundary.
+		tm := timeMult
+		zero := 0.0
+		result.VideoTimeMultiplier = &tm
+		result.VideoInputImageSurcharge = &zero
+		result.VideoAddonsFrozen = true
 	}
 	copyInput.Result = &result
 	seconds := NormalizeVideoBillingDurationSecondsForProvider(pending.Provider, pending.VideoDurationSeconds)
@@ -762,7 +976,8 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 	strictDurationTiers := false
 	var unit *MediaBillingIntent
 	var durationUnits map[int]MediaBillingIntent
-	var estimated MediaBillingIntent
+	var outputBaseIntent MediaBillingIntent
+	var outputBaseFactor float64
 
 	if tokenBilled || pending.Provider == VideoProviderMiniMaxH3 {
 		var err error
@@ -776,7 +991,7 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 		explicitFreeMiniMax := pending.Provider == VideoProviderMiniMaxH3 &&
 			unit.Usage.TotalCost == 0 &&
 			pending.MiniMaxH3BaseCost != nil && *pending.MiniMaxH3BaseCost == 0 &&
-			hasExplicitFreeMiniMaxH3Price(input.APIKey, pending.VideoDurationSeconds)
+			hasExplicitFreeMiniMaxH3Price(input.APIKey, pending.VideoDurationSeconds, result.VideoResolution)
 		if unit.Usage.TotalCost <= 0 && !explicitFreeMiniMax {
 			return nil, errors.New("asynchronous video price must be greater than zero")
 		}
@@ -788,7 +1003,8 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 		if tokenBilled {
 			factor = seedanceTokenBillingReserveTokens(pending.VideoResolution, pending.VideoDurationSeconds)
 		}
-		estimated = scaleVideoMediaIntent(*unit, factor, seconds)
+		outputBaseIntent = *unit
+		outputBaseFactor = factor
 	} else {
 		probed := make(map[int]*MediaBillingIntent, 4)
 		probeDuration := func(dur int) (*MediaBillingIntent, error) {
@@ -924,24 +1140,79 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 		}
 
 		if tierIntent, ok := durationUnits[seconds]; ok {
-			estimated = scaleVideoMediaIntent(tierIntent, 1.0, seconds)
+			outputBaseIntent = tierIntent
+			outputBaseFactor = 1.0
 		} else if perSecond {
-			estimated = scaleVideoMediaIntent(*unit, float64(seconds), seconds)
+			outputBaseIntent = *unit
+			outputBaseFactor = float64(seconds)
 		} else {
-			estimated = scaleVideoMediaIntent(*unit, 1.0, seconds)
+			outputBaseIntent = *unit
+			outputBaseFactor = 1.0
 		}
 	}
+
+	// Freeze independent add-on intents (#1503 input image surcharge & #1505 input video per-second)
+	// so reservation and settlement share identical accounting rules and mid-flight price edits
+	// never alter in-flight jobs.
+	prepareAddonIntent := func(cost float64) (*MediaBillingIntent, error) {
+		addonInput := *input
+		addonRes := *input.Result
+		addonRes.RequestID = "grok-video-pending-addon:" + uuid.NewString()
+		addonRes.ResponseID = addonRes.RequestID
+		addonRes.VideoCount, addonRes.VideoDurationSeconds = 1, 1
+		addonRes.VideoProvider = pending.Provider
+		addonRes.VideoResolution = result.VideoResolution
+		addonRes.VideoTokenBilling = false
+		addonRes.MiniMaxH3BaseCost = nil
+		addonRes.videoDirectComponentCost = &cost
+		addonInput.Result = &addonRes
+		return s.prepareMediaUsage(ctx, &addonInput)
+	}
+	var (
+		inputImageSurchargeIntent *MediaBillingIntent
+		inputVideoPerSecondIntent *MediaBillingIntent
+		reserveExtras             []videoMediaIntentTerm
+	)
+	if !tokenBilled {
+		if imageSurcharge > 0 {
+			var err error
+			inputImageSurchargeIntent, err = prepareAddonIntent(imageSurcharge)
+			if err != nil {
+				return nil, err
+			}
+			reserveExtras = append(reserveExtras, videoMediaIntentTerm{intent: *inputImageSurchargeIntent, factor: 1.0})
+		}
+		if inputVideoConfigured && pending.HasInputVideo && inputVideoUnitPrice > 0 {
+			perSecCost := decimal.NewFromFloat(inputVideoUnitPrice).Mul(decimal.NewFromFloat(timeMult)).InexactFloat64()
+			var err error
+			inputVideoPerSecondIntent, err = prepareAddonIntent(perSecCost)
+			if err != nil {
+				return nil, err
+			}
+			if inputVideoReserveSeconds > 0 {
+				reserveExtras = append(reserveExtras, videoMediaIntentTerm{
+					intent: *inputVideoPerSecondIntent,
+					factor: float64(inputVideoReserveSeconds),
+				})
+			}
+		}
+	}
+	estimated := combineVideoMediaIntents(outputBaseIntent, outputBaseFactor, seconds, reserveExtras...)
 	reservedAmount := estimated.Command.BalanceCost + estimated.Command.SubsiteBonusCost + estimated.Command.SubscriptionCost
 	if tokenBilled && (unit.RawAmounts[0]+unit.RawAmounts[1]) > 0 && reservedAmount <= 0 {
 		reservedAmount = QuantizeUsageBillingAmount(minSeedanceTokenReserveUSD)
 	}
 	snapshot, err := json.Marshal(grokVideoBillingSnapshot{
-		Pending:             pending,
-		Unit:                *unit,
-		PerSecond:           perSecond,
-		TokenBilled:         tokenBilled,
-		DurationUnits:       durationUnits,
-		StrictDurationTiers: strictDurationTiers,
+		Pending:                  pending,
+		Unit:                     *unit,
+		PerSecond:                perSecond,
+		TokenBilled:              tokenBilled,
+		DurationUnits:            durationUnits,
+		StrictDurationTiers:      strictDurationTiers,
+		InputImageSurcharge:      inputImageSurchargeIntent,
+		InputVideoPerSecond:      inputVideoPerSecondIntent,
+		InputVideoConfigured:     inputVideoConfigured,
+		InputVideoReserveSeconds: inputVideoReserveSeconds,
 	})
 	if err != nil {
 		return nil, err
@@ -1107,14 +1378,17 @@ func (s *OpenAIGatewayService) SettleGrokVideoBillingJob(ctx context.Context, jo
 			seconds = snapshot.Pending.VideoDurationSeconds
 		}
 		seconds = NormalizeVideoBillingDurationSecondsForProvider(snapshot.Pending.Provider, seconds)
-		var intent MediaBillingIntent
+		var baseIntent MediaBillingIntent
+		baseFactor := 1.0
 		if snapshot.TokenBilled {
 			if !result.VideoTokenBilling || result.VideoStatus != "succeeded" || result.Usage.OutputTokens < 0 {
 				return errors.New("completed video usage is unavailable")
 			}
-			intent = scaleVideoMediaIntent(snapshot.Unit, float64(result.Usage.OutputTokens), seconds)
+			baseIntent = snapshot.Unit
+			baseFactor = float64(result.Usage.OutputTokens)
 		} else if tierIntent, ok := snapshot.DurationUnits[seconds]; ok {
-			intent = scaleVideoMediaIntent(tierIntent, 1.0, seconds)
+			baseIntent = tierIntent
+			baseFactor = 1.0
 		} else if snapshot.StrictDurationTiers {
 			// The video was already generated successfully upstream; never refund a
 			// completed video via FailGrokVideoBillingJob on a duration-tier mismatch.
@@ -1135,14 +1409,48 @@ func (s *OpenAIGatewayService) SettleGrokVideoBillingJob(ctx context.Context, jo
 				zap.Float64("reserved_amount", job.ReservedAmount),
 				zap.Float64("settled_actual_cost", fallbackIntent.Usage.ActualCost),
 			)
-			intent = scaleVideoMediaIntent(fallbackIntent, 1.0, seconds)
+			baseIntent = fallbackIntent
+			baseFactor = 1.0
 		} else {
-			factor := 1.0
+			baseIntent = snapshot.Unit
 			if snapshot.PerSecond {
-				factor = float64(seconds)
+				baseFactor = float64(seconds)
 			}
-			intent = scaleVideoMediaIntent(snapshot.Unit, factor, seconds)
 		}
+		var extras []videoMediaIntentTerm
+		if !snapshot.TokenBilled {
+			if snapshot.InputImageSurcharge != nil {
+				extras = append(extras, videoMediaIntentTerm{intent: *snapshot.InputImageSurcharge, factor: 1.0})
+			}
+			if snapshot.InputVideoConfigured && snapshot.Pending.HasInputVideo && snapshot.InputVideoPerSecond != nil {
+				inputSeconds := result.VideoInputSeconds
+				if inputSeconds == nil && strings.TrimSpace(result.VideoStatus) == "" &&
+					snapshot.Pending.Provider == VideoProviderMiniMaxH3 &&
+					job.AccountID > 0 && strings.TrimSpace(job.UpstreamTaskID) != "" {
+					if account, accErr := s.GetVideoProviderBoundAccount(ctx, job.AccountID, snapshot.Pending.Provider); accErr == nil && account != nil {
+						inputSeconds = s.FetchVideoStatusInputSeconds(ctx, account, snapshot.Pending.Provider, job.UpstreamTaskID)
+					}
+				}
+				var settledInputSecs float64
+				if inputSeconds != nil && !math.IsNaN(*inputSeconds) && !math.IsInf(*inputSeconds, 0) && *inputSeconds >= 0 {
+					settledInputSecs = *inputSeconds
+				} else {
+					settledInputSecs = float64(snapshot.InputVideoReserveSeconds)
+					logger.L().Warn("media_billing.input_video_seconds_fallback_to_reserve",
+						zap.String("component", "service.media_billing"),
+						zap.String("job_id", job.ID),
+						zap.String("upstream_task_id", job.UpstreamTaskID),
+						zap.String("provider", snapshot.Pending.Provider),
+						zap.String("model", snapshot.Pending.BillingModel),
+						zap.Int("reserve_seconds", snapshot.InputVideoReserveSeconds),
+					)
+				}
+				if settledInputSecs > 0 {
+					extras = append(extras, videoMediaIntentTerm{intent: *snapshot.InputVideoPerSecond, factor: settledInputSecs})
+				}
+			}
+		}
+		intent := combineVideoMediaIntents(baseIntent, baseFactor, seconds, extras...)
 		if snapshot.TokenBilled {
 			intent.Usage.OutputTokens = result.Usage.OutputTokens
 			intent.Usage.VideoCount = 1
@@ -1475,12 +1783,63 @@ func (s *OpenAIGatewayService) settleSucceededVideoStatus(ctx context.Context, j
 	if seconds <= 0 {
 		seconds = int(status.Seconds)
 	}
-	result := &OpenAIForwardResult{VideoStatus: "succeeded", VideoCount: 1, VideoDurationSeconds: seconds}
+	result := &OpenAIForwardResult{
+		VideoStatus:          "succeeded",
+		VideoCount:           1,
+		VideoDurationSeconds: seconds,
+		VideoInputSeconds:    parseVideoUsageInputSeconds(body),
+	}
 	if status.Usage.OutputTokens > 0 {
 		result.VideoTokenBilling = true
 		result.Usage.OutputTokens = int(status.Usage.OutputTokens)
 	}
 	return s.SettleGrokVideoBillingJob(ctx, job, result)
+}
+
+// FetchVideoStatusInputSeconds queries the provider's status endpoint once to
+// recover upstream usage.input_seconds (#1505) when completion is first observed
+// on a binary /content download that carries no usage metadata.
+func (s *OpenAIGatewayService) FetchVideoStatusInputSeconds(
+	ctx context.Context,
+	account *Account,
+	provider, taskID string,
+) *float64 {
+	if s == nil || account == nil || strings.TrimSpace(taskID) == "" {
+		return nil
+	}
+	endpoint := GrokMediaEndpointVideoStatus
+	switch provider {
+	case VideoProviderSeedance:
+		endpoint = SeedanceEndpointStatus
+	case VideoProviderMiniMaxH3:
+		endpoint = MiniMaxH3EndpointStatus
+	}
+	// Strip any caller-installed before-publish settlement hook to prevent recursion.
+	statusCtx, cancel := context.WithTimeout(ContextWithGrokMediaBeforePublish(ctx, nil), 10*time.Second)
+	defer cancel()
+	writer := &mediaStatusWriter{headers: make(http.Header)}
+	c, _ := gin.CreateTestContext(writer)
+	req, err := http.NewRequestWithContext(statusCtx, http.MethodGet, "/v1/videos/"+taskID, nil)
+	if err != nil {
+		return nil
+	}
+	c.Request = req
+	statusResult, err := s.ForwardGrokMedia(statusCtx, c, account, endpoint, taskID, nil, "")
+	if err != nil {
+		return nil
+	}
+	if statusResult != nil && statusResult.VideoInputSeconds != nil &&
+		!math.IsNaN(*statusResult.VideoInputSeconds) && !math.IsInf(*statusResult.VideoInputSeconds, 0) &&
+		*statusResult.VideoInputSeconds >= 0 {
+		v := *statusResult.VideoInputSeconds
+		return &v
+	}
+	if parsed := parseVideoUsageInputSeconds(writer.body); parsed != nil &&
+		!math.IsNaN(*parsed) && !math.IsInf(*parsed, 0) && *parsed >= 0 {
+		v := *parsed
+		return &v
+	}
+	return nil
 }
 
 func (s *OpenAIGatewayService) pollGrokVideoBillingJob(ctx context.Context, job *MediaBillingJob) error {

@@ -164,5 +164,6 @@ func parseSeedanceCompletion(body []byte, result *OpenAIForwardResult) error {
 	result.VideoCount, result.VideoTokenBilling = 1, true
 	result.Usage.OutputTokens = int(tokens.Int())
 	result.VideoDurationSeconds = int(gjson.GetBytes(body, "duration").Int())
+	result.VideoInputSeconds = parseVideoUsageInputSeconds(body)
 	return nil
 }

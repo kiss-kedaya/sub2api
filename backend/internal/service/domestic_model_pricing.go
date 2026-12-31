@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -43,10 +44,14 @@ const (
 // ChannelVideoPricing configures structured video billing on a BillingModeVideo channel entry.
 // When nil, BillingModeVideo preserves the legacy per-second resolution tier / default price path.
 type ChannelVideoPricing struct {
-	Unit            string                     `json:"unit,omitempty"`             // "per_second" (default) or "per_request"
-	AudioPrice      *float64                   `json:"audio_price,omitempty"`      // additive surcharge when audio is enabled (in entry currency)
-	AudioMultiplier *float64                   `json:"audio_multiplier,omitempty"` // multiplicative factor when audio is enabled (> 0)
-	DurationTiers   []ChannelVideoDurationTier `json:"duration_tiers,omitempty"`   // optional exact/wildcard (resolution, duration_seconds, with_audio) overrides
+	Unit                     string                     `json:"unit,omitempty"`                        // "per_second" (default) or "per_request"
+	AudioPrice               *float64                   `json:"audio_price,omitempty"`                 // additive surcharge when audio is enabled (in entry currency)
+	AudioMultiplier          *float64                   `json:"audio_multiplier,omitempty"`            // multiplicative factor when audio is enabled (> 0)
+	DurationTiers            []ChannelVideoDurationTier `json:"duration_tiers,omitempty"`              // optional exact/wildcard (resolution, duration_seconds, with_audio) overrides
+	InputImageFreeCount      *int                       `json:"input_image_free_count,omitempty"`      // free input images per task before surcharge (#1503); nil defaults to 0
+	InputImagePrice          *float64                   `json:"input_image_price,omitempty"`           // per-extra-image surcharge once per task, not multiplied by time pricing (#1503)
+	InputVideoPrices         map[string]float64         `json:"input_video_prices,omitempty"`          // per-second input reference video price keyed by output resolution (#1505)
+	InputVideoReserveSeconds *int                       `json:"input_video_reserve_seconds,omitempty"` // conservative reserve seconds for input reference video (#1505)
 }
 
 // ChannelVideoDurationTier prices a specific (resolution, duration_seconds, with_audio) combination.
@@ -90,9 +95,18 @@ func (v *ChannelVideoPricing) Clone() *ChannelVideoPricing {
 		return nil
 	}
 	cp := &ChannelVideoPricing{
-		Unit:            v.Unit,
-		AudioPrice:      clonePricingFloat64(v.AudioPrice),
-		AudioMultiplier: clonePricingFloat64(v.AudioMultiplier),
+		Unit:                     v.Unit,
+		AudioPrice:               clonePricingFloat64(v.AudioPrice),
+		AudioMultiplier:          clonePricingFloat64(v.AudioMultiplier),
+		InputImageFreeCount:      clonePricingInt(v.InputImageFreeCount),
+		InputImagePrice:          clonePricingFloat64(v.InputImagePrice),
+		InputVideoReserveSeconds: clonePricingInt(v.InputVideoReserveSeconds),
+	}
+	if v.InputVideoPrices != nil {
+		cp.InputVideoPrices = make(map[string]float64, len(v.InputVideoPrices))
+		for k, p := range v.InputVideoPrices {
+			cp.InputVideoPrices[k] = p
+		}
 	}
 	if v.DurationTiers != nil {
 		cp.DurationTiers = make([]ChannelVideoDurationTier, len(v.DurationTiers))
@@ -116,7 +130,11 @@ func (v *ChannelVideoPricing) IsEmpty() bool {
 	return strings.TrimSpace(v.Unit) == "" &&
 		v.AudioPrice == nil &&
 		v.AudioMultiplier == nil &&
-		len(v.DurationTiers) == 0
+		len(v.DurationTiers) == 0 &&
+		v.InputImageFreeCount == nil &&
+		v.InputImagePrice == nil &&
+		len(v.InputVideoPrices) == 0 &&
+		v.InputVideoReserveSeconds == nil
 }
 
 // NormalizePricingCurrency validates and canonicalizes a pricing currency string ("USD" / "CNY").
@@ -187,6 +205,57 @@ func ValidateChannelVideoPricing(vp *ChannelVideoPricing) error {
 				fmt.Sprintf("video_pricing.duration_tiers[%d].unit must be %q or %q", i, ChannelVideoUnitPerSecond, ChannelVideoUnitPerRequest))
 		}
 	}
+	if vp.InputImageFreeCount != nil && *vp.InputImageFreeCount < 0 {
+		return infraerrors.BadRequest("INVALID_VIDEO_PRICING", "video_pricing.input_image_free_count must be >= 0")
+	}
+	if vp.InputImagePrice != nil {
+		if math.IsNaN(*vp.InputImagePrice) || math.IsInf(*vp.InputImagePrice, 0) || *vp.InputImagePrice < 0 || *vp.InputImagePrice > maxChannelPriceValue {
+			return infraerrors.BadRequest("INVALID_VIDEO_PRICING", "video_pricing.input_image_price must be between 0 and 1000000")
+		}
+	}
+	if vp.InputVideoReserveSeconds != nil {
+		if *vp.InputVideoReserveSeconds < 0 || *vp.InputVideoReserveSeconds > maxChannelVideoDurationSeconds {
+			return infraerrors.BadRequest("INVALID_VIDEO_PRICING",
+				fmt.Sprintf("video_pricing.input_video_reserve_seconds must be between 0 and %d", maxChannelVideoDurationSeconds))
+		}
+	}
+	if len(vp.InputVideoPrices) > 0 {
+		if len(vp.InputVideoPrices) > 32 {
+			return infraerrors.BadRequest("INVALID_VIDEO_PRICING", "video_pricing.input_video_prices cannot exceed 32 resolution entries")
+		}
+		rawKeys := make([]string, 0, len(vp.InputVideoPrices))
+		for k := range vp.InputVideoPrices {
+			rawKeys = append(rawKeys, k)
+		}
+		sort.Strings(rawKeys)
+		normalized := make(map[string]float64, len(vp.InputVideoPrices))
+		hasPositive := false
+		for _, rawKey := range rawKeys {
+			normKey := strings.ToLower(strings.TrimSpace(rawKey))
+			if normKey == "" || len(normKey) > 64 {
+				return infraerrors.BadRequest("INVALID_VIDEO_PRICING",
+					fmt.Sprintf("video_pricing.input_video_prices key %q is invalid", rawKey))
+			}
+			if _, dup := normalized[normKey]; dup {
+				return infraerrors.BadRequest("INVALID_VIDEO_PRICING",
+					fmt.Sprintf("video_pricing.input_video_prices has duplicate key %q after normalization to %q", rawKey, normKey))
+			}
+			price := vp.InputVideoPrices[rawKey]
+			if math.IsNaN(price) || math.IsInf(price, 0) || price < 0 || price > maxChannelPriceValue {
+				return infraerrors.BadRequest("INVALID_VIDEO_PRICING",
+					fmt.Sprintf("video_pricing.input_video_prices[%q] must be between 0 and 1000000", rawKey))
+			}
+			if price > 0 {
+				hasPositive = true
+			}
+			normalized[normKey] = price
+		}
+		if hasPositive && (vp.InputVideoReserveSeconds == nil || *vp.InputVideoReserveSeconds <= 0) {
+			return infraerrors.BadRequest("INVALID_VIDEO_PRICING",
+				"video_pricing.input_video_reserve_seconds must be > 0 when input_video_prices has positive rates")
+		}
+		vp.InputVideoPrices = normalized
+	}
 	return nil
 }
 
@@ -249,7 +318,10 @@ func hasConfiguredChannelPricingValues(p *ChannelModelPricing) bool {
 		return true
 	}
 	if p.VideoPricing != nil {
-		if p.VideoPricing.AudioPrice != nil || len(p.VideoPricing.DurationTiers) > 0 {
+		if p.VideoPricing.AudioPrice != nil ||
+			len(p.VideoPricing.DurationTiers) > 0 ||
+			p.VideoPricing.InputImagePrice != nil ||
+			len(p.VideoPricing.InputVideoPrices) > 0 {
 			return true
 		}
 	}
@@ -314,6 +386,14 @@ func ConvertChannelPricingToBalanceUnits(entry *ChannelModelPricing, channelRate
 	}
 	if cp.VideoPricing != nil {
 		cp.VideoPricing.AudioPrice = convertOptionalCNYPrice(cp.VideoPricing.AudioPrice, rate)
+		cp.VideoPricing.InputImagePrice = convertOptionalCNYPrice(cp.VideoPricing.InputImagePrice, rate)
+		if len(cp.VideoPricing.InputVideoPrices) > 0 {
+			converted := make(map[string]float64, len(cp.VideoPricing.InputVideoPrices))
+			for k, v := range cp.VideoPricing.InputVideoPrices {
+				converted[k] = ConvertCNYAmountToBalance(v, rate)
+			}
+			cp.VideoPricing.InputVideoPrices = converted
+		}
 		for i := range cp.VideoPricing.DurationTiers {
 			cp.VideoPricing.DurationTiers[i].Price = ConvertCNYAmountToBalance(cp.VideoPricing.DurationTiers[i].Price, rate)
 		}
@@ -1097,8 +1177,24 @@ func (s *BillingService) calculateChannelVideoCost(resolved *ResolvedPricing, in
 	}
 
 	totalCostDec := unitPriceDec.Mul(quantity)
+	if input.VideoHasInputVideo {
+		if inputUnitPrice, configured, matched := LookupInputVideoUnitPrice(vp, input.VideoProvider, input.Model, resolution); configured && matched && inputUnitPrice > 0 {
+			var inputSecs float64
+			if input.VideoInputSeconds != nil && !math.IsNaN(*input.VideoInputSeconds) && !math.IsInf(*input.VideoInputSeconds, 0) && *input.VideoInputSeconds >= 0 {
+				inputSecs = *input.VideoInputSeconds
+			} else if vp.InputVideoReserveSeconds != nil && *vp.InputVideoReserveSeconds > 0 {
+				inputSecs = float64(*vp.InputVideoReserveSeconds)
+			}
+			if inputSecs > 0 {
+				totalCostDec = totalCostDec.Add(decimal.NewFromFloat(inputUnitPrice).Mul(decimal.NewFromFloat(inputSecs)))
+			}
+		}
+	}
 	if timeMult != 1 {
 		totalCostDec = totalCostDec.Mul(decimal.NewFromFloat(timeMult))
+	}
+	if imgSurcharge := CalculateVideoInputImageSurcharge(vp, input.VideoInputImageCount); imgSurcharge.IsPositive() {
+		totalCostDec = totalCostDec.Add(imgSurcharge)
 	}
 	actualCostDec := totalCostDec.Mul(decimal.NewFromFloat(rateMult))
 
@@ -1107,6 +1203,84 @@ func (s *BillingService) calculateChannelVideoCost(resolved *ResolvedPricing, in
 		ActualCost:  actualCostDec.InexactFloat64(),
 		BillingMode: string(BillingModeVideo),
 	}, nil
+}
+
+// CalculateVideoInputImageSurcharge returns the per-task input-image surcharge
+// max(0, inputImageCount - freeCount) * inputImagePrice in balance units (#1503).
+// It is charged once per task and is NOT multiplied by output seconds or time-of-day pricing.
+func CalculateVideoInputImageSurcharge(vp *ChannelVideoPricing, inputImageCount int) decimal.Decimal {
+	if vp == nil || vp.InputImagePrice == nil || *vp.InputImagePrice <= 0 || math.IsNaN(*vp.InputImagePrice) || math.IsInf(*vp.InputImagePrice, 0) {
+		return decimal.Zero
+	}
+	if inputImageCount <= 0 {
+		return decimal.Zero
+	}
+	freeCount := 0
+	if vp.InputImageFreeCount != nil && *vp.InputImageFreeCount > 0 {
+		freeCount = *vp.InputImageFreeCount
+	}
+	billable := inputImageCount - freeCount
+	if billable <= 0 {
+		return decimal.Zero
+	}
+	return decimal.NewFromInt(int64(billable)).Mul(decimal.NewFromFloat(*vp.InputImagePrice))
+}
+
+// LookupInputVideoUnitPrice resolves the per-second reference-video unit price
+// for the task's output resolution (#1505).
+// Returns (price, configured, matched):
+//   - configured == false when input_video_prices is empty (legacy behavior, no charge).
+//   - configured == true && matched == false when the output resolution has no price entry
+//     (caller must reject before upstream when the request includes an input video).
+//   - configured == true && matched == true && price == 0 means explicitly free.
+func LookupInputVideoUnitPrice(vp *ChannelVideoPricing, provider, model, resolution string) (price float64, configured bool, matched bool) {
+	if vp == nil || len(vp.InputVideoPrices) == 0 {
+		return 0, false, false
+	}
+	lookupKey := func(target string) (float64, bool) {
+		if target == "" {
+			return 0, false
+		}
+		if p, ok := vp.InputVideoPrices[target]; ok {
+			return p, true
+		}
+		for k, p := range vp.InputVideoPrices {
+			if strings.ToLower(strings.TrimSpace(k)) == target {
+				return p, true
+			}
+		}
+		return 0, false
+	}
+
+	rawRes := strings.ToLower(strings.TrimSpace(resolution))
+	if rawRes != "" {
+		if p, ok := lookupKey(rawRes); ok {
+			return p, true, true
+		}
+	}
+	normRes := NormalizeVideoBillingResolutionForProvider(provider, model, resolution)
+	if p, ok := lookupKey(normRes); ok {
+		return p, true, true
+	}
+	return 0, true, false
+}
+
+// parseVideoUsageInputSeconds extracts top-level usage.input_seconds from a
+// completed video task status body (#1505). Returns nil when absent, null,
+// non-numeric, negative, or non-finite; explicit 0 returns pointer to 0.
+func parseVideoUsageInputSeconds(body []byte) *float64 {
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return nil
+	}
+	val := gjson.GetBytes(body, "usage.input_seconds")
+	if !val.Exists() || val.Type != gjson.Number {
+		return nil
+	}
+	f := val.Float()
+	if math.IsNaN(f) || math.IsInf(f, 0) || f < 0 {
+		return nil
+	}
+	return &f
 }
 
 // parseVideoWithAudioFlag extracts whether a video generation request requested audio output.

@@ -677,20 +677,46 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 					h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Video billing group is unavailable")
 					return
 				}
-				quote, quoteErr := service.QuoteMiniMaxH3Video(apiKey.Group.VideoModelPrices, requestInfo.DurationSeconds)
+				quote, quoteErr := service.QuoteMiniMaxH3VideoForRequest(apiKey.Group.VideoModelPrices, requestInfo)
 				if quoteErr != nil {
 					h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", quoteErr.Error())
 					return
 				}
 				miniMaxH3BaseCost = &quote
 			}
+			upstreamModel := account.GetMappedModel(routingModel)
+			addonPricing, addonErr := h.gatewayService.ResolveVideoCreateAddonPricing(
+				requestCtx, routingModel, upstreamModel, provider, apiKey, requestInfo, pricingAt,
+			)
+			if addonErr != nil {
+				h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", addonErr.Error())
+				return
+			}
 			pending := &service.GrokVideoPendingBilling{
 				Provider: provider, MiniMaxH3BaseCost: miniMaxH3BaseCost,
 				GroupID: derefGroupID(apiKey.GroupID), BindingGroupID: derefGroupID(bindingGroupID),
 				Model: routingModel, OriginalModel: clientRequestedModel(c, requestModel), CreatedAt: videoCreateStartedAt,
-				BillingModel: routingModel, UpstreamModel: account.GetMappedModel(routingModel),
+				BillingModel: routingModel, UpstreamModel: upstreamModel,
 				VideoResolution: requestInfo.Resolution, VideoDurationSeconds: requestInfo.DurationSeconds,
-				VideoWithAudio: requestInfo.WithAudio,
+				VideoWithAudio:       requestInfo.WithAudio,
+				VideoInputImageCount: requestInfo.TotalInputImageCount(),
+				HasInputVideo:        requestInfo.HasInputVideo,
+			}
+			if addonPricing != nil {
+				pending.VideoAddonsFrozen = true
+				imgVal := addonPricing.ImageSurcharge
+				pending.VideoInputImageSurcharge = &imgVal
+				if addonPricing.InputVideoConfigured {
+					pending.InputVideoConfigured = true
+					v := addonPricing.InputVideoUnitPrice
+					pending.InputVideoUnitPrice = &v
+					pending.InputVideoReserveSeconds = addonPricing.InputVideoReserveSeconds
+				}
+				tmVal := addonPricing.TimeMultiplier
+				if tmVal <= 0 {
+					tmVal = 1.0
+				}
+				pending.VideoTimeMultiplier = &tmVal
 			}
 			createJob, err = h.gatewayService.CreateGrokVideoBillingJob(requestCtx, &service.OpenAIRecordUsageInput{
 				Result: &service.OpenAIForwardResult{Model: routingModel, BillingModel: routingModel, UpstreamModel: pending.UpstreamModel},
@@ -737,6 +763,11 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 							return errors.New("video billing snapshot is unavailable")
 						}
 						return nil
+					}
+					if endpoint == service.MiniMaxH3EndpointContent &&
+						videoPending != nil && videoPending.InputVideoConfigured && videoPending.HasInputVideo &&
+						result.VideoInputSeconds == nil && strings.TrimSpace(result.VideoStatus) == "" {
+						result.VideoInputSeconds = h.gatewayService.FetchVideoStatusInputSeconds(ctx, account, provider, requestID)
 					}
 				}
 				err := recordGrokMediaUsage(c, h, reqLog, apiKey, subject, subscription, account, result, requestModel, body, requestID)
@@ -904,6 +935,11 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		} else if endpoint.IsVideoLookupRequest() && durableVideo == nil {
 			taskID := strings.TrimSpace(requestID)
 			if billResult := prepareVideoProviderCompletionBilling(requestCtx, h, reqLog, apiKey, subject, taskID, result, videoPending, provider); billResult != nil {
+				if endpoint == service.MiniMaxH3EndpointContent &&
+					videoPending != nil && videoPending.InputVideoConfigured && videoPending.HasInputVideo &&
+					billResult.VideoInputSeconds == nil && strings.TrimSpace(billResult.VideoStatus) == "" {
+					billResult.VideoInputSeconds = h.gatewayService.FetchVideoStatusInputSeconds(requestCtx, account, provider, taskID)
+				}
 				if err := recordGrokMediaUsage(c, h, reqLog, apiKey, subject, subscription, account, billResult, billResult.Model, body, taskID); err != nil {
 					reqLog.Error("grok_media.record_usage_failed", zap.Error(err))
 				}
@@ -1130,6 +1166,23 @@ func prepareGrokVideoCompletionBilling(
 		if pending.VideoWithAudio {
 			merged.VideoWithAudio = true
 		}
+		merged.VideoProvider = pending.Provider
+		merged.VideoInputImageCount = pending.VideoInputImageCount
+		if pending.VideoInputImageSurcharge != nil {
+			v := *pending.VideoInputImageSurcharge
+			merged.VideoInputImageSurcharge = &v
+		}
+		merged.VideoHasInputVideo = pending.HasInputVideo
+		if pending.InputVideoUnitPrice != nil {
+			v := *pending.InputVideoUnitPrice
+			merged.VideoInputUnitPrice = &v
+		}
+		merged.VideoInputReserveSeconds = pending.InputVideoReserveSeconds
+		if pending.VideoTimeMultiplier != nil {
+			v := *pending.VideoTimeMultiplier
+			merged.VideoTimeMultiplier = &v
+		}
+		merged.VideoAddonsFrozen = pending.VideoAddonsFrozen
 		if strings.TrimSpace(merged.ResponseID) == "" {
 			merged.ResponseID = taskRequestID
 		}
@@ -1148,7 +1201,7 @@ func prepareGrokVideoCompletionBilling(
 	// Pure video: do not keep legacy ImageCount (avoids image-path heuristics).
 	merged.ImageCount = 0
 	// Official default resolution is 480p when the create request omitted it.
-	merged.VideoResolution = service.NormalizeVideoBillingResolutionForModel(merged.BillingModel, merged.VideoResolution)
+	merged.VideoResolution = service.NormalizeVideoBillingResolutionForProvider(merged.VideoProvider, merged.BillingModel, merged.VideoResolution)
 	// Official default duration is 8s when neither status nor create provided it.
 	merged.VideoDurationSeconds = service.NormalizeVideoBillingDurationSecondsOrDefault(merged.VideoDurationSeconds)
 	// E2E latency for async video: create accept → this discovery of done+url.

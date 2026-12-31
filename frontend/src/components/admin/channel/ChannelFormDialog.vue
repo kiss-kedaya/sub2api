@@ -783,6 +783,7 @@ import {
   formIntervalsToAPI,
   formTimePricingToAPI,
   formVideoPricingToAPI,
+  hasInputMediaVideoPricingWithoutOutputBase,
   isDomesticChannelPlatform,
   isValidPositiveMultiplier,
   mTokToPerToken,
@@ -1190,6 +1191,9 @@ function clonePricingEntryWithModels(entry: PricingFormEntry, models: string[], 
       ? {
           ...entry.video_pricing,
           duration_tiers: (entry.video_pricing.duration_tiers || []).map(tier => ({ ...tier })),
+          ...(entry.video_pricing.input_video_prices
+            ? { input_video_prices: { ...entry.video_pricing.input_video_prices } }
+            : {}),
         }
       : undefined,
   }
@@ -2506,10 +2510,15 @@ async function handleSubmit() {
             tier.price != null &&
             tier.price !== '',
         ) ?? false)
+      const hasInputMediaVideoPricing = hasInputMediaVideoPricingWithoutOutputBase(
+        section.platform,
+        entry,
+      )
       if ((entry.billing_mode === 'per_request' || entry.billing_mode === 'image' || entry.billing_mode === 'video') &&
           (entry.per_request_price == null || entry.per_request_price === '') &&
           (!entry.intervals || entry.intervals.length === 0) &&
-          !hasCatchAllVideoTier) {
+          !hasCatchAllVideoTier &&
+          !hasInputMediaVideoPricing) {
         appStore.showError(t('admin.channels.form.perRequestPriceRequired'))
         activeTab.value = section.platform
         return

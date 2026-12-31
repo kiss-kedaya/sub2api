@@ -706,7 +706,7 @@ func TestSecAudit_MiniMaxH3ExplicitFreeTariffPreserved(t *testing.T) {
 			input.APIKey.Group.VideoModelPrices = map[string]map[string]float64{
 				MiniMaxH3PriceFamily: tc.tariff,
 			}
-			quote, err := QuoteMiniMaxH3Video(input.APIKey.Group.VideoModelPrices, tc.duration)
+			quote, err := QuoteMiniMaxH3Video(input.APIKey.Group.VideoModelPrices, tc.duration, "768p")
 			require.NoError(t, err)
 			require.Zero(t, quote)
 

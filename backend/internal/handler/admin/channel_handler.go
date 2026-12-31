@@ -113,10 +113,14 @@ type channelVideoDurationTierRequest struct {
 }
 
 type channelVideoPricingRequest struct {
-	Unit            string                            `json:"unit"`
-	AudioPrice      *float64                          `json:"audio_price"`
-	AudioMultiplier *float64                          `json:"audio_multiplier"`
-	DurationTiers   []channelVideoDurationTierRequest `json:"duration_tiers"`
+	Unit                     string                            `json:"unit"`
+	AudioPrice               *float64                          `json:"audio_price"`
+	AudioMultiplier          *float64                          `json:"audio_multiplier"`
+	DurationTiers            []channelVideoDurationTierRequest `json:"duration_tiers"`
+	InputImageFreeCount      *int                              `json:"input_image_free_count"`
+	InputImagePrice          *float64                          `json:"input_image_price"`
+	InputVideoPrices         map[string]float64                `json:"input_video_prices"`
+	InputVideoReserveSeconds *int                              `json:"input_video_reserve_seconds"`
 }
 
 type channelModelPricingRequest struct {
@@ -210,10 +214,14 @@ type channelVideoDurationTierResponse struct {
 }
 
 type channelVideoPricingResponse struct {
-	Unit            string                             `json:"unit,omitempty"`
-	AudioPrice      *float64                           `json:"audio_price,omitempty"`
-	AudioMultiplier *float64                           `json:"audio_multiplier,omitempty"`
-	DurationTiers   []channelVideoDurationTierResponse `json:"duration_tiers,omitempty"`
+	Unit                     string                             `json:"unit,omitempty"`
+	AudioPrice               *float64                           `json:"audio_price,omitempty"`
+	AudioMultiplier          *float64                           `json:"audio_multiplier,omitempty"`
+	DurationTiers            []channelVideoDurationTierResponse `json:"duration_tiers,omitempty"`
+	InputImageFreeCount      *int                               `json:"input_image_free_count,omitempty"`
+	InputImagePrice          *float64                           `json:"input_image_price,omitempty"`
+	InputVideoPrices         map[string]float64                 `json:"input_video_prices,omitempty"`
+	InputVideoReserveSeconds *int                               `json:"input_video_reserve_seconds,omitempty"`
 }
 
 type channelModelPricingResponse struct {
@@ -399,11 +407,22 @@ func videoPricingToResponse(value *service.ChannelVideoPricing) *channelVideoPri
 			Unit:            tier.Unit,
 		})
 	}
+	var inputVideoPrices map[string]float64
+	if len(value.InputVideoPrices) > 0 {
+		inputVideoPrices = make(map[string]float64, len(value.InputVideoPrices))
+		for k, v := range value.InputVideoPrices {
+			inputVideoPrices[k] = v
+		}
+	}
 	return &channelVideoPricingResponse{
-		Unit:            value.Unit,
-		AudioPrice:      value.AudioPrice,
-		AudioMultiplier: value.AudioMultiplier,
-		DurationTiers:   tiers,
+		Unit:                     value.Unit,
+		AudioPrice:               value.AudioPrice,
+		AudioMultiplier:          value.AudioMultiplier,
+		DurationTiers:            tiers,
+		InputImageFreeCount:      value.InputImageFreeCount,
+		InputImagePrice:          value.InputImagePrice,
+		InputVideoPrices:         inputVideoPrices,
+		InputVideoReserveSeconds: value.InputVideoReserveSeconds,
 	}
 }
 
@@ -538,11 +557,24 @@ func videoPricingRequestToService(value *channelVideoPricingRequest) *service.Ch
 			Unit:            strings.ToLower(strings.TrimSpace(tier.Unit)),
 		})
 	}
+	var inputVideoPrices map[string]float64
+	if len(value.InputVideoPrices) > 0 {
+		// Preserve raw keys here so ValidateChannelVideoPricing can reject duplicate
+		// keys after trim/lowercase normalization (e.g. "768P" and "768p").
+		inputVideoPrices = make(map[string]float64, len(value.InputVideoPrices))
+		for k, v := range value.InputVideoPrices {
+			inputVideoPrices[k] = v
+		}
+	}
 	vp := &service.ChannelVideoPricing{
-		Unit:            strings.ToLower(strings.TrimSpace(value.Unit)),
-		AudioPrice:      value.AudioPrice,
-		AudioMultiplier: value.AudioMultiplier,
-		DurationTiers:   tiers,
+		Unit:                     strings.ToLower(strings.TrimSpace(value.Unit)),
+		AudioPrice:               value.AudioPrice,
+		AudioMultiplier:          value.AudioMultiplier,
+		DurationTiers:            tiers,
+		InputImageFreeCount:      value.InputImageFreeCount,
+		InputImagePrice:          value.InputImagePrice,
+		InputVideoPrices:         inputVideoPrices,
+		InputVideoReserveSeconds: value.InputVideoReserveSeconds,
 	}
 	if vp.IsEmpty() {
 		return nil
