@@ -263,12 +263,21 @@ func isVideoReadOutputItemType(raw string) bool {
 
 func bytesMayContainVideoReadToolCall(body []byte) bool {
 	return len(body) > 0 &&
-		(bytes.Contains(body, []byte("video_metadata_call")) || bytes.Contains(body, []byte("video_read_call")))
+		(HasJSONIdentifierUnicodeEscape(body) ||
+			bytesContainsASCIIFold(body, "video_metadata_call") ||
+			bytesContainsASCIIFold(body, "video_read_call"))
 }
 
 func responseJSONContainsVideoReadToolCall(body []byte) bool {
 	if !bytesMayContainVideoReadToolCall(body) || !gjson.ValidBytes(body) {
 		return false
+	}
+	if HasJSONIdentifierUnicodeEscape(body) {
+		normalized, err := normalizeVideoBridgeJSONBody(body)
+		if err != nil {
+			return false
+		}
+		body = normalized
 	}
 	checkOutput := func(output gjson.Result) bool {
 		if !output.IsArray() {
@@ -312,17 +321,13 @@ func responseSSEBodyContainsVideoReadToolCall(body []byte) bool {
 	if !bytesMayContainVideoReadToolCall(body) {
 		return false
 	}
-	for _, rawLine := range bytes.Split(body, []byte("\n")) {
-		line := bytes.TrimSpace(rawLine)
-		if !bytes.HasPrefix(line, []byte("data:")) {
-			continue
+	found := false
+	forEachOpenAISSEFrame(string(body), func(_ string, data []byte) {
+		if !found && responseJSONContainsVideoReadToolCall(data) {
+			found = true
 		}
-		payload := bytes.TrimSpace(line[len("data:"):])
-		if responseJSONContainsVideoReadToolCall(payload) {
-			return true
-		}
-	}
-	return false
+	})
+	return found
 }
 
 // TranslateInboundClientVideoReadRequest converts an OpenAI Responses request

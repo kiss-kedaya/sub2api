@@ -903,9 +903,10 @@ func TestOpenAIResponsesClientVideoReadFailoverAndStickyAvoidanceTicket570(t *te
 		bHits := 0
 		aHits := 0
 		for _, call := range allCalls {
-			if call.AccountID == accB.ID {
+			switch call.AccountID {
+			case accB.ID:
 				bHits++
-			} else if call.AccountID == accA.ID {
+			case accA.ID:
 				aHits++
 			}
 		}

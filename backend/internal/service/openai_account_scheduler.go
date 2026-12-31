@@ -2887,7 +2887,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerSIWCCapabilityFallback(
 	// unsupported_tool_type rejecters are never preferred ahead of a
 	// video_read-capable account on fail-open.
 	if videoBits := reqMask & (OpenAISIWCCapabilityVideoRead | OpenAISIWCCapabilityVideoReadClient); videoBits != 0 && reqMask != videoBits {
-		narrowCtx := s.withFreshOpenAISIWCCapabilityGate(withoutOpenAISIWCCapabilityMask(ctx, reqMask&^videoBits))
+		narrowCtx := s.withFreshOpenAISIWCCapabilityGate(withOpenAISIWCLearnedCapabilityMask(ctx, videoBits))
 		narrowSel, narrowDec, narrowErr := s.selectAccountWithSchedulerBySize(narrowCtx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
 		if narrowErr == nil {
 			return narrowSel, narrowDec, nil

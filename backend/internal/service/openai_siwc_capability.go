@@ -1452,6 +1452,27 @@ func withoutOpenAISIWCCapabilityMask(ctx context.Context, dropMask OpenAISIWCCap
 	return nextCtx
 }
 
+type openAISIWCLearnedCapabilityMaskCtxKey struct{}
+
+// withOpenAISIWCLearnedCapabilityMask restricts learned capability vetoes
+// (auto-detected unsupported masks and probed multimodal support) to
+// learnedMask while preserving the full required capability mask so explicit
+// operator policies such as multimodal force_off remain strictly enforced.
+func withOpenAISIWCLearnedCapabilityMask(ctx context.Context, learnedMask OpenAISIWCCapabilityMask) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, openAISIWCLearnedCapabilityMaskCtxKey{}, learnedMask)
+}
+
+func openAISIWCLearnedCapabilityMaskFromContext(ctx context.Context) OpenAISIWCCapabilityMask {
+	if ctx == nil {
+		return 0
+	}
+	mask, _ := ctx.Value(openAISIWCLearnedCapabilityMaskCtxKey{}).(OpenAISIWCCapabilityMask)
+	return mask
+}
+
 func withOpenAISIWCCapabilityBypass(ctx context.Context) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
@@ -2445,16 +2466,21 @@ func (s *OpenAIGatewayService) openAISIWCCapabilityVetoReason(ctx context.Contex
 	}
 
 	effectiveReqMask := reqMask
+	if learnedMask := openAISIWCLearnedCapabilityMaskFromContext(ctx); learnedMask != 0 {
+		effectiveReqMask &= learnedMask
+	}
 	if reqMask&OpenAISIWCCapabilityMultimodal != 0 {
 		switch account.GetOpenAIMultimodalMode() {
 		case OpenAIMultimodalModeForceOff:
 			// Explicit operator force_off always vetoes multimodal routing
-			// and is never relaxed by auto-detect fail-open bypass.
+			// and is never relaxed by auto-detect fail-open or narrowed fallback.
 			return true, openAISIWCCapabilityVetoReasonName
 		case OpenAIMultimodalModeForceOn:
 			effectiveReqMask &^= OpenAISIWCCapabilityMultimodal
 		default:
-			if !openAISIWCCapabilityBypassed(ctx) && s.isOpenAICapabilityAutoDetectEnabled(ctx) {
+			if effectiveReqMask&OpenAISIWCCapabilityMultimodal != 0 &&
+				!openAISIWCCapabilityBypassed(ctx) &&
+				s.isOpenAICapabilityAutoDetectEnabled(ctx) {
 				if supported, known := account.OpenAIMultimodalSupportKnown(); known && !supported {
 					markOpenAISIWCCapabilityGateVetoed(ctx, 0)
 					return true, openAISIWCCapabilityVetoReasonName

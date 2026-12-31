@@ -970,9 +970,45 @@ func isOpenAIUnsupportedVideoReadToolError(statusCode int, body []byte) bool {
 	}
 	if errCode == "invalid_value" &&
 		(errParam == "tools" || strings.HasPrefix(errParam, "tools[") || strings.HasPrefix(errParam, "tools.")) &&
-		strings.HasPrefix(msg, "invalid value") &&
-		openAIStringHasExactToken(msg, "video_read") {
+		openAIInvalidValueRejectedVideoRead(msg) {
 		return true
+	}
+	return false
+}
+
+func openAIInvalidValueRejectedVideoRead(msg string) bool {
+	rest, ok := strings.CutPrefix(msg, "invalid value")
+	if !ok {
+		return false
+	}
+	for _, cutoff := range []string{
+		"supported values",
+		"allowed values",
+		"valid values",
+		"available values",
+		"must be one of",
+		"expected one of",
+		"expected:",
+	} {
+		if idx := strings.Index(rest, cutoff); idx >= 0 {
+			rest = rest[:idx]
+		}
+	}
+	checkLeadingVideoRead := func(candidate string) bool {
+		candidate = strings.TrimLeft(candidate, ": \t'\"`")
+		if !strings.HasPrefix(candidate, "video_read") {
+			return false
+		}
+		after := candidate[len("video_read"):]
+		return after == "" || !isOpenAIIdentByte(after[0])
+	}
+	if checkLeadingVideoRead(rest) {
+		return true
+	}
+	if strings.HasPrefix(strings.TrimLeft(rest, " \t"), "for ") {
+		if colon := strings.IndexByte(rest, ':'); colon >= 0 {
+			return checkLeadingVideoRead(rest[colon+1:])
+		}
 	}
 	return false
 }
@@ -1437,19 +1473,6 @@ func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorForContext(
 	retryableOnSameAccount bool,
 ) *UpstreamFailoverError {
 	return s.newOpenAIAccountFailoverErrorWithClassificationHeadersForContext(ctx, account, statusCode, responseHeaders, responseHeaders, responseBody, upstreamMsg, shouldDisable, retryableOnSameAccount)
-}
-
-func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHeaders(
-	account *Account,
-	statusCode int,
-	responseHeaders http.Header,
-	classificationHeaders http.Header,
-	responseBody []byte,
-	upstreamMsg string,
-	shouldDisable bool,
-	retryableOnSameAccount bool,
-) *UpstreamFailoverError {
-	return s.newOpenAIAccountFailoverErrorWithClassificationHeadersForContext(context.Background(), account, statusCode, responseHeaders, classificationHeaders, responseBody, upstreamMsg, shouldDisable, retryableOnSameAccount)
 }
 
 func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHeadersForContext(

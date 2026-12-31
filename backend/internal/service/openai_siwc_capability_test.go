@@ -1835,4 +1835,47 @@ func TestOpenAIClientVideoReadCapabilityResilienceAndFailoverTicket570(t *testin
 		require.NoError(t, err)
 		require.Equal(t, accA.ID, sel.Account.ID, "must preserve VideoReadClient veto on accB and select accA")
 	}
+
+	// 6. Explicit multimodal force_off must remain enforced during narrowed fallback:
+	//    accForceOff has multimodal_mode=force_off (explicit admin policy), accB has a
+	//    learned VideoReadClient veto. A VideoReadClient|Multimodal request must NEVER
+	//    route to accForceOff during narrowing (or fail-open).
+	accForceOff := Account{
+		ID:          5703,
+		Name:        "acc-force-off",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Priority:    1,
+		Concurrency: 10,
+		LastUsedAt:  &older,
+		GroupIDs:    []int64{groupID},
+		Extra:       map[string]any{OpenAIMultimodalModeExtraKey: OpenAIMultimodalModeForceOff},
+	}
+	svcForceOff := &OpenAIGatewayService{
+		accountRepo: &multimodalSchedulerTestRepo{
+			schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{accForceOff, accB}},
+			extraRepo:                      newMultimodalProbeTestAccountRepo(accForceOff, accB),
+		},
+		cache:            cache,
+		rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+	}
+	mmVideoCtx := WithOpenAISIWCRequiredCapabilityMask(context.Background(), OpenAISIWCCapabilityVideoReadClient|OpenAISIWCCapabilityMultimodal)
+	selForceOff, _, err := svcForceOff.SelectAccountWithScheduler(mmVideoCtx, &groupID, "", "mm-force-off-sess", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.Equal(t, accB.ID, selForceOff.Account.ID, "explicit multimodal force_off must never be bypassed during narrowed fallback")
+
+	// 7. invalid_value must match only the rejected value, never a supported-values list.
+	unrelatedInvalidVal := []byte(`{"error":{"type":"invalid_request_error","code":"invalid_value","param":"tools[1].type","message":"Invalid value: 'code_interpreter'. Supported values are: 'function', 'video_read'."}}`)
+	require.False(t, IsOpenAIUnsupportedVideoReadToolError(http.StatusBadRequest, unrelatedInvalidVal))
+	require.False(t, IsOpenAIUnsupportedVideoReadToolErrorForContext(clientCtx, http.StatusBadRequest, unrelatedInvalidVal))
+	rejectedInvalidValFor := []byte(`{"error":{"type":"invalid_request_error","code":"invalid_value","param":"tools[0].type","message":"Invalid value for 'tools[0].type': 'video_read'. Supported values are: 'function'."}}`)
+	require.True(t, IsOpenAIUnsupportedVideoReadToolError(http.StatusBadRequest, rejectedInvalidValFor))
+
+	// 8. Unicode-escaped output item types and multiline SSE data frames must be detected.
+	escapedVideoCall := []byte(`{"output":[{"type":"video_\u006detadata_call","call_id":"c1"}]}`)
+	require.True(t, responseJSONContainsVideoReadToolCall(escapedVideoCall))
+	multilineSSE := []byte("event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\ndata: \"item\":{\"type\":\"video_read_call\",\"call_id\":\"c2\"}}\n\n")
+	require.True(t, responseSSEBodyContainsVideoReadToolCall(multilineSSE))
 }
