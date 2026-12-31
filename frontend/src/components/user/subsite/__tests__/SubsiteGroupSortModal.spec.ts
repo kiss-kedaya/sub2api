@@ -139,4 +139,44 @@ describe('SubsiteGroupSortModal', () => {
     expect(wrapper.find('[data-testid="subsite-group-sort-empty"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="subsite-group-sort-save-btn"]').attributes('disabled')).toBeDefined()
   })
+
+  it('groups domestic composite and deepseek under cn provider filter so owners can control Create-Key order', async () => {
+    mockListGroups.mockResolvedValue({
+      items: [
+        { group_id: 101, group_name: 'GPT', display_name: 'GPT', platform: 'openai', rate_multiplier: 1.0, enabled: true, configured: true, sort_order: 0 },
+        { group_id: 99, group_name: 'DeepSeek 官key', display_name: 'DeepSeek 官key', platform: 'deepseek', rate_multiplier: 0.35, enabled: true, configured: true, sort_order: 10 },
+        { group_id: 201, group_name: 'Claude', display_name: 'Claude', platform: 'anthropic', rate_multiplier: 1.2, enabled: true, configured: true, sort_order: 20 },
+        { group_id: 294, group_name: '国模全家桶低缓存', display_name: '国模全家桶低缓存', platform: 'composite', rate_multiplier: 0.055, enabled: true, configured: true, sort_order: 30 },
+      ],
+    })
+    mockListSelfOperatedGroups.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 100, pages: 1 })
+    mockUpdateGroupSortOrders.mockResolvedValue({ updated_count: 4 })
+
+    // Opening from raw 'composite' filter auto-selects the unified 'cn' provider pill.
+    const wrapper = mount(SubsiteGroupSortModal, {
+      props: { show: true, initialPlatform: 'composite' },
+      global: { stubs: globalStubs },
+    })
+    await flushPromises()
+
+    const cnPill = wrapper.get('[data-testid="subsite-group-sort-platform-cn"]')
+    expect(cnPill.attributes('aria-pressed')).toBe('true')
+    // Both DeepSeek (99) and Chinese composite (294) appear together under 'cn'
+    const visibleRows = wrapper.findAll('[data-testid^="subsite-sort-row-"]')
+    expect(visibleRows).toHaveLength(2)
+    expect(visibleRows[0].attributes('data-testid')).toBe('subsite-sort-row-99')
+    expect(visibleRows[1].attributes('data-testid')).toBe('subsite-sort-row-294')
+
+    // Move 国模全家桶低缓存 (294) ahead of DeepSeek 官key (99) and save
+    await wrapper.get('[data-testid="subsite-sort-up-294"]').trigger('click')
+    await wrapper.get('[data-testid="subsite-group-sort-save-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(mockUpdateGroupSortOrders).toHaveBeenCalledWith([
+      { group_id: 101, sort_order: 0 },
+      { group_id: 294, sort_order: 10 },
+      { group_id: 201, sort_order: 20 },
+      { group_id: 99, sort_order: 30 },
+    ])
+  })
 })
