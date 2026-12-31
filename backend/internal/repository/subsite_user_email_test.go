@@ -43,8 +43,8 @@ func TestSubsiteRepo_GetSubsiteUserByEmail(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "email", "username", "status", "balance_disabled",
 			"balance", "total_recharged", "restrict_public_groups",
-			"subsite_id", "last_login_at", "created_at", "note",
-		}).AddRow(int64(101), "alice@sub.test", "alice", service.StatusActive, false, 12.5, 20.0, false, int64(7), nil, now, ""))
+			"subsite_id", "last_login_at", "last_active_at", "created_at", "note",
+		}).AddRow(int64(101), "alice@sub.test", "alice", service.StatusActive, false, 12.5, 20.0, false, int64(7), nil, nil, now, ""))
 
 	mock.ExpectQuery(`SELECT user_id, group_id FROM user_allowed_groups WHERE user_id = ANY\(\$1\)`).
 		WithArgs(pq.Array([]int64{101})).

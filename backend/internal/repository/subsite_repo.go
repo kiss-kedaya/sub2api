@@ -5068,7 +5068,7 @@ func (r *subsiteRepository) ListSubsiteUsers(ctx context.Context, subsiteID int6
 	rows, err := r.db.QueryContext(ctx,
 		fmt.Sprintf(`SELECT u.id, u.email, COALESCE(u.username, ''), u.status, u.balance_disabled,
 		                    u.balance::double precision, u.total_recharged::double precision,
-		                    u.restrict_public_groups, u.subsite_id, u.last_login_at, u.created_at,
+		                    u.restrict_public_groups, u.subsite_id, u.last_login_at, u.last_active_at, u.created_at,
 		                    COALESCE(n.note, '')
 		               FROM users u
 		               LEFT JOIN subsite_user_notes n ON n.subsite_id = $1 AND n.user_id = u.id%s
@@ -5086,13 +5086,17 @@ func (r *subsiteRepository) ListSubsiteUsers(ctx context.Context, subsiteID int6
 	ids := make([]int64, 0)
 	for rows.Next() {
 		var u service.SubsiteUserSummary
-		var lastLogin sql.NullTime
-		if err := rows.Scan(&u.ID, &u.Email, &u.Username, &u.Status, &u.BalanceDisabled, &u.Balance, &u.TotalRecharged, &u.RestrictPublicGroups, &u.SubsiteID, &lastLogin, &u.CreatedAt, &u.Note); err != nil {
+		var lastLogin, lastActive sql.NullTime
+		if err := rows.Scan(&u.ID, &u.Email, &u.Username, &u.Status, &u.BalanceDisabled, &u.Balance, &u.TotalRecharged, &u.RestrictPublicGroups, &u.SubsiteID, &lastLogin, &lastActive, &u.CreatedAt, &u.Note); err != nil {
 			return nil, nil, err
 		}
 		if lastLogin.Valid {
 			t := lastLogin.Time
 			u.LastLoginAt = &t
+		}
+		if lastActive.Valid {
+			t := lastActive.Time
+			u.LastActiveAt = &t
 		}
 		u.AllowedGroups = []int64{}
 		out = append(out, u)
@@ -5146,16 +5150,22 @@ func (r *subsiteRepository) enrichSubsiteUserSummaries(ctx context.Context, subs
 		_ = rows.Close()
 	}
 
-	// 2. Active/non-deleted API keys count per user.
+	// 2. Active/non-deleted API keys count & exact latest API call timestamp per user.
 	keyCountMap := make(map[int64]int64, len(ids))
+	keyLastUsedMap := make(map[int64]*time.Time, len(ids))
 	if rows, err := r.db.QueryContext(ctx,
-		`SELECT user_id, COUNT(*) FROM api_keys WHERE user_id = ANY($1) AND deleted_at IS NULL GROUP BY user_id`,
+		`SELECT user_id, COUNT(*), MAX(last_used_at) FROM api_keys WHERE user_id = ANY($1) AND deleted_at IS NULL GROUP BY user_id`,
 		pq.Array(ids),
 	); err == nil {
 		for rows.Next() {
 			var uid, cnt int64
-			if rows.Scan(&uid, &cnt) == nil {
+			var lastUsed sql.NullTime
+			if rows.Scan(&uid, &cnt, &lastUsed) == nil {
 				keyCountMap[uid] = cnt
+				if lastUsed.Valid {
+					t := lastUsed.Time
+					keyLastUsedMap[uid] = &t
+				}
 			}
 		}
 		_ = rows.Close()
@@ -5291,14 +5301,18 @@ func (r *subsiteRepository) enrichSubsiteUserSummaries(ctx context.Context, subs
 		if gids, ok := groupMap[uid]; ok {
 			users[i].AllowedGroups = gids
 		}
+		var usageLastAt *time.Time
 		if agg, ok := usageMap[uid]; ok {
 			users[i].TotalSpent = agg.spent
 			users[i].TotalRequests = agg.requests
-			users[i].LastActiveAt = agg.lastAt
+			usageLastAt = agg.lastAt
 		}
-		if users[i].LastActiveAt == nil && users[i].LastLoginAt != nil {
-			users[i].LastActiveAt = users[i].LastLoginAt
-		}
+		users[i].LastActiveAt = maxTimePtr(
+			users[i].LastActiveAt,
+			users[i].LastLoginAt,
+			usageLastAt,
+			keyLastUsedMap[uid],
+		)
 		users[i].APIKeysCount = keyCountMap[uid]
 		if rm, ok := rateMap[uid]; ok {
 			users[i].GroupRates = rm
@@ -5398,6 +5412,15 @@ func subsiteUserListJoinsAndOrder(sortBy, sortOrder string, excludeUnrecharged b
 		                    GROUP BY udhu.user_id
 		               ) spend_agg ON spend_agg.user_id = u.id`
 
+	const lastActiveKeyJoinSQL = `
+		               LEFT JOIN (
+		                   SELECT ak.user_id, MAX(ak.last_used_at) AS last_key_used_at
+		                     FROM api_keys ak
+		                    WHERE ak.user_id IN (SELECT id FROM users WHERE subsite_id = $1 AND deleted_at IS NULL)
+		                      AND ak.deleted_at IS NULL
+		                    GROUP BY ak.user_id
+		               ) active_key_agg ON active_key_agg.user_id = u.id`
+
 	if excludeUnrecharged {
 		countJoinSQL = totalFundedJoinSQL
 	}
@@ -5417,6 +5440,12 @@ func subsiteUserListJoinsAndOrder(sortBy, sortOrder string, excludeUnrecharged b
 		return countJoinSQL, countJoinSQL, fmt.Sprintf("u.created_at %s, u.id %s", dir, dir)
 	case "last_login_at":
 		return countJoinSQL, countJoinSQL, fmt.Sprintf("u.last_login_at %s NULLS LAST, u.id %s", dir, dir)
+	case "last_active_at":
+		expr := "GREATEST(u.last_active_at, u.last_login_at, active_key_agg.last_key_used_at)"
+		if excludeUnrecharged {
+			return countJoinSQL, totalFundedJoinSQL + lastActiveKeyJoinSQL, fmt.Sprintf("%s %s NULLS LAST, u.id %s", expr, dir, dir)
+		}
+		return "", lastActiveKeyJoinSQL, fmt.Sprintf("%s %s NULLS LAST, u.id %s", expr, dir, dir)
 	case "total_recharged":
 		expr := "GREATEST(COALESCE(u.total_recharged, 0) - COALESCE(refund_agg.refunded_amount, 0), 0)"
 		if excludeUnrecharged {
@@ -5513,19 +5542,33 @@ func computeSubsiteUserFundingBreakdown(
 	}, netFunded
 }
 
+func maxTimePtr(candidates ...*time.Time) *time.Time {
+	var best *time.Time
+	for _, ts := range candidates {
+		if ts == nil || ts.IsZero() {
+			continue
+		}
+		if best == nil || ts.After(*best) {
+			t := *ts
+			best = &t
+		}
+	}
+	return best
+}
+
 func (r *subsiteRepository) GetSubsiteUserByID(ctx context.Context, subsiteID, userID int64) (*service.SubsiteUserSummary, error) {
 	var u service.SubsiteUserSummary
-	var lastLogin sql.NullTime
+	var lastLogin, lastActive sql.NullTime
 	err := r.db.QueryRowContext(ctx,
 		`SELECT u.id, u.email, COALESCE(u.username, ''), u.status, u.balance_disabled,
 		        u.balance::double precision, u.total_recharged::double precision,
-		        u.restrict_public_groups, u.subsite_id, u.last_login_at, u.created_at,
+		        u.restrict_public_groups, u.subsite_id, u.last_login_at, u.last_active_at, u.created_at,
 		        COALESCE(n.note, '')
 		   FROM users u
 		   LEFT JOIN subsite_user_notes n ON n.subsite_id = $2 AND n.user_id = u.id
 		  WHERE u.id = $1 AND u.subsite_id = $2 AND u.deleted_at IS NULL`,
 		userID, subsiteID,
-	).Scan(&u.ID, &u.Email, &u.Username, &u.Status, &u.BalanceDisabled, &u.Balance, &u.TotalRecharged, &u.RestrictPublicGroups, &u.SubsiteID, &lastLogin, &u.CreatedAt, &u.Note)
+	).Scan(&u.ID, &u.Email, &u.Username, &u.Status, &u.BalanceDisabled, &u.Balance, &u.TotalRecharged, &u.RestrictPublicGroups, &u.SubsiteID, &lastLogin, &lastActive, &u.CreatedAt, &u.Note)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, service.ErrSubsiteUserNotMember
@@ -5535,6 +5578,10 @@ func (r *subsiteRepository) GetSubsiteUserByID(ctx context.Context, subsiteID, u
 	if lastLogin.Valid {
 		t := lastLogin.Time
 		u.LastLoginAt = &t
+	}
+	if lastActive.Valid {
+		t := lastActive.Time
+		u.LastActiveAt = &t
 	}
 	u.AllowedGroups = []int64{}
 	groupMap, err := r.loadAllowedGroupsSQL(ctx, []int64{u.ID})

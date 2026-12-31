@@ -4936,7 +4936,7 @@ describe('SubsiteAdminView', () => {
     wrapper.unmount()
   })
 
-  it('supports Items 2, 6, 7: restores subsite-disabled keys, locks platform-disabled keys, shows last_login_at, and soft-deletes eligible test users', async () => {
+  it('supports Items 2, 6, 7: restores subsite-disabled keys, locks platform-disabled keys, shows last_active_at, and soft-deletes eligible test users (single & batch)', async () => {
     apiMock.listUsers.mockResolvedValue({
       items: [
         {
@@ -4948,7 +4948,8 @@ describe('SubsiteAdminView', () => {
           total_spent: 10,
           total_recharged: 35,
           allowed_groups: null,
-          last_login_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+          last_login_at: new Date(Date.now() - 10 * 86_400_000).toISOString(),
+          last_active_at: new Date(Date.now() - 5 * 60_000).toISOString(),
           can_soft_delete: false,
           soft_delete_block_reasons: ['non_zero_balance', 'has_usage_logs'],
           created_at: '2026-10-01T00:00:00Z',
@@ -4965,6 +4966,7 @@ describe('SubsiteAdminView', () => {
           total_requests: 0,
           allowed_groups: null,
           last_login_at: null,
+          last_active_at: null,
           can_soft_delete: true,
           created_at: '2026-10-05T00:00:00Z',
         },
@@ -5004,28 +5006,47 @@ describe('SubsiteAdminView', () => {
     await flushPromises()
     await clickTab(wrapper, 'subsiteAdmin.tabs.users')
 
-    // Item 6: last_login_at shows relative time for logged-in user and neverLoggedIn for null,
-    // and is selectable in both the 390px mobile sort bar and desktop DataTable sort
-    expect(wrapper.get('[data-testid="subsite-user-last-login-910001"]').text()).toContain('subsiteAdmin.users.relativeTime')
-    expect(wrapper.get('[data-testid="subsite-user-last-login-910004"]').text()).toContain('subsiteAdmin.users.neverLoggedIn')
+    // Item 6: last_active_at shows fresher API activity over stale last_login_at, neverActive for null,
+    // and both last_active_at and last_login_at are selectable in mobile & desktop sort
+    expect(wrapper.get('[data-testid="subsite-user-last-active-910001"]').text()).toContain('subsiteAdmin.users.relativeTime')
+    expect(wrapper.get('[data-testid="subsite-user-last-active-910004"]').text()).toContain('subsiteAdmin.users.neverActive')
     const mobileSortSelect = wrapper.findComponent('[data-testid="mobile-users-sort-select"]')
     expect(mobileSortSelect.exists()).toBe(true)
     expect(
+      (mobileSortSelect.props('options') as Array<{ value: string }>).some((opt) => opt.value === 'last_active_at'),
+    ).toBe(true)
+    expect(
       (mobileSortSelect.props('options') as Array<{ value: string }>).some((opt) => opt.value === 'last_login_at'),
     ).toBe(true)
-    mobileSortSelect.vm.$emit('update:modelValue', 'last_login_at')
+    mobileSortSelect.vm.$emit('update:modelValue', 'last_active_at')
     await flushPromises()
     expect(apiMock.listUsers).toHaveBeenLastCalledWith(
-      expect.objectContaining({ sort_by: 'last_login_at', page: 1 }),
+      expect.objectContaining({ sort_by: 'last_active_at', page: 1 }),
     )
     const usersTable = wrapper.get('[data-testid="subsite-panel-users"]').findComponent(DataTable)
-    usersTable.vm.$emit('sort', 'last_login_at', 'asc')
+    usersTable.vm.$emit('sort', 'last_active_at', 'asc')
     await flushPromises()
     expect(apiMock.listUsers).toHaveBeenLastCalledWith(
-      expect.objectContaining({ sort_by: 'last_login_at', sort_order: 'asc', page: 1 }),
+      expect.objectContaining({ sort_by: 'last_active_at', sort_order: 'asc', page: 1 }),
     )
 
-    // Item 7: ineligible user delete button is disabled; eligible user opens checklist dialog and deletes
+    // Item 7 (batch): selecting mixed paid + zombie users shows batch delete count=1 and only deletes eligible zombie
+    usersTable.vm.$emit('update:selected-keys', [910001, 910004])
+    await flushPromises()
+    const batchDeleteBtn = wrapper.get('[data-testid="users-batch-soft-delete"]')
+    expect(batchDeleteBtn.attributes('disabled')).toBeUndefined()
+    await batchDeleteBtn.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="soft-delete-batch-item-910004"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="soft-delete-batch-item-910001"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="soft-delete-batch-skipped-note"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="confirm-soft-delete-user-btn"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.softDeleteUser).toHaveBeenCalledTimes(1)
+    expect(apiMock.softDeleteUser).toHaveBeenCalledWith(910004)
+
+    // Item 7 (single): ineligible user delete button is disabled; eligible user opens checklist dialog and deletes
+    apiMock.softDeleteUser.mockClear()
     expect(wrapper.get('[data-testid="soft-delete-user-910001"]').attributes('disabled')).toBeDefined()
     expect(wrapper.get('[data-testid="soft-delete-user-910004"]').attributes('disabled')).toBeUndefined()
     await wrapper.get('[data-testid="soft-delete-user-910004"]').trigger('click')

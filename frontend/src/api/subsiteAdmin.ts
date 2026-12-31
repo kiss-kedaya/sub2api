@@ -1128,6 +1128,7 @@ export type SubsiteUserSortBy =
   | 'total_recharged'
   | 'total_funded'
   | 'total_spent'
+  | 'last_active_at'
   | 'last_login_at'
   | 'created_at'
 

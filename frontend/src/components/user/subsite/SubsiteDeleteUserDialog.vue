@@ -1,13 +1,54 @@
 <template>
   <BaseDialog
     :show="show"
-    :title="t('subsiteAdmin.users.softDelete.dialogTitle')"
+    :title="isBatchMode ? t('subsiteAdmin.users.softDelete.batchDialogTitle') : t('subsiteAdmin.users.softDelete.dialogTitle')"
     width="normal"
     @close="handleClose"
   >
-    <div v-if="user" class="space-y-4" data-testid="subsite-delete-user-dialog">
-      <!-- Target User Summary -->
-      <div class="rounded-xl border border-default bg-elevated/45 p-3.5 text-sm">
+    <div v-if="isBatchMode || user" class="space-y-4" data-testid="subsite-delete-user-dialog">
+      <!-- Batch Target Users Summary -->
+      <div v-if="isBatchMode" class="space-y-2.5" data-testid="soft-delete-batch-summary">
+        <div class="rounded-xl border border-default bg-elevated/45 p-3.5 text-sm">
+          <p class="font-semibold text-highlighted">
+            {{ t('subsiteAdmin.users.softDelete.batchSummary', { count: eligibleBatchUsers.length }) }}
+          </p>
+          <p
+            v-if="skippedBatchCount > 0"
+            class="mt-1 text-xs text-muted"
+            data-testid="soft-delete-batch-skipped-note"
+          >
+            {{ t('subsiteAdmin.users.softDelete.batchSkippedNote', { count: skippedBatchCount }) }}
+          </p>
+        </div>
+        <div
+          v-if="eligibleBatchUsers.length > 0"
+          class="max-h-48 divide-y divide-default overflow-y-auto rounded-xl border border-default bg-default"
+          data-testid="soft-delete-batch-list"
+        >
+          <div
+            v-for="target in eligibleBatchUsers"
+            :key="target.id"
+            class="flex items-center justify-between gap-3 px-3 py-2 text-xs"
+            :data-testid="`soft-delete-batch-item-${target.id}`"
+          >
+            <div class="min-w-0 flex-1">
+              <p class="truncate font-medium text-highlighted">{{ target.email }}</p>
+              <p class="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-muted">
+                <span class="font-mono tabular-nums">#{{ target.id }}</span>
+                <span>{{ t('subsiteAdmin.users.columns.lastActiveAt') }}: {{
+                  formatSubsiteRelativeTime(target.last_active_at || target.last_login_at, t, undefined, 'subsiteAdmin.users.neverActive')
+                }}</span>
+              </p>
+            </div>
+            <span class="shrink-0 tabular-nums text-[11px] text-dimmed">
+              {{ formatSubsiteDateTime(target.created_at) }}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Single Target User Summary -->
+      <div v-else-if="user" class="rounded-xl border border-default bg-elevated/45 p-3.5 text-sm">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="min-w-0">
             <p class="truncate font-semibold text-highlighted">{{ user.email }}</p>
@@ -23,6 +64,12 @@
           </UBadge>
         </div>
         <div class="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-default/60 pt-2 text-xs text-muted">
+          <span>
+            {{ t('subsiteAdmin.users.columns.lastActiveAt') }}:
+            <strong class="font-medium text-default">{{
+              formatSubsiteRelativeTime(user.last_active_at || user.last_login_at, t, undefined, 'subsiteAdmin.users.neverActive')
+            }}</strong>
+          </span>
           <span>
             {{ t('subsiteAdmin.users.columns.lastLoginAt') }}:
             <strong class="font-medium text-default">{{ formatSubsiteRelativeTime(user.last_login_at, t) }}</strong>
@@ -89,8 +136,8 @@
           color="error"
           icon="i-kubai-trash"
           :loading="submitting"
-          :disabled="submitting || !user || !allChecksPassed"
-          :label="t('subsiteAdmin.users.softDelete.confirmButton')"
+          :disabled="submitting || !canSubmit"
+          :label="confirmLabel"
           data-testid="confirm-soft-delete-user-btn"
           @click="handleConfirm"
         />
@@ -113,33 +160,32 @@ import {
   formatSubsiteSoftDeleteBlockReasons,
 } from '@/utils/subsiteFormat'
 
-const props = defineProps<{
-  show: boolean
-  user: SubsiteDownstreamUser | null
-}>()
+const props = withDefaults(
+  defineProps<{
+    show: boolean
+    user: SubsiteDownstreamUser | null
+    users?: SubsiteDownstreamUser[]
+  }>(),
+  {
+    users: () => [],
+  },
+)
 
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'deleted', userId: number): void
+  (e: 'batch-deleted', userIds: number[]): void
 }>()
 
 const { t, te } = useI18n()
 const appStore = useAppStore()
 const submitting = ref(false)
+const batchProgress = ref<{ done: number; total: number } | null>(null)
 const errorMessage = ref('')
 
-watch(
-  [() => props.show, () => props.user?.id ?? null],
-  ([open]) => {
-    if (open) {
-      errorMessage.value = ''
-    }
-  },
-)
+const isBatchMode = computed(() => !props.user && props.users.length > 0)
 
-const checklistItems = computed(() => {
-  const u = props.user
-  if (!u) return []
+function evaluateUserChecks(u: SubsiteDownstreamUser) {
   const reasons = new Set(u.soft_delete_block_reasons ?? [])
   const unavailable = reasons.has('eligibility_check_unavailable')
   const zeroBalance =
@@ -176,17 +222,70 @@ const checklistItems = computed(() => {
     !reasons.has('owns_subsite') &&
     !reasons.has('subsite_owner') &&
     !reasons.has('non_user_role')
+  return {
+    zeroBalance,
+    zeroBonus,
+    zeroRecharge,
+    zeroUsage,
+    eligible: Boolean(u.can_soft_delete) && zeroBalance && zeroBonus && zeroRecharge && zeroUsage,
+  }
+}
+
+const eligibleBatchUsers = computed(() =>
+  isBatchMode.value ? props.users.filter((u) => evaluateUserChecks(u).eligible) : [],
+)
+const skippedBatchCount = computed(() =>
+  isBatchMode.value ? Math.max(0, props.users.length - eligibleBatchUsers.value.length) : 0,
+)
+
+watch(
+  [() => props.show, () => props.user?.id ?? null, () => props.users.length],
+  ([open]) => {
+    if (open) {
+      errorMessage.value = ''
+      batchProgress.value = null
+    }
+  },
+)
+
+const checklistItems = computed(() => {
+  if (isBatchMode.value) {
+    const ok = eligibleBatchUsers.value.length > 0
+    return [
+      { key: 'balance', ok, label: t('subsiteAdmin.users.softDelete.checkBalance') },
+      { key: 'bonus', ok, label: t('subsiteAdmin.users.softDelete.checkBonus') },
+      { key: 'recharge', ok, label: t('subsiteAdmin.users.softDelete.checkRecharge') },
+      { key: 'usage', ok, label: t('subsiteAdmin.users.softDelete.checkUsage') },
+    ]
+  }
+  const u = props.user
+  if (!u) return []
+  const c = evaluateUserChecks(u)
   return [
-    { key: 'balance', ok: zeroBalance, label: t('subsiteAdmin.users.softDelete.checkBalance') },
-    { key: 'bonus', ok: zeroBonus, label: t('subsiteAdmin.users.softDelete.checkBonus') },
-    { key: 'recharge', ok: zeroRecharge, label: t('subsiteAdmin.users.softDelete.checkRecharge') },
-    { key: 'usage', ok: zeroUsage, label: t('subsiteAdmin.users.softDelete.checkUsage') },
+    { key: 'balance', ok: c.zeroBalance, label: t('subsiteAdmin.users.softDelete.checkBalance') },
+    { key: 'bonus', ok: c.zeroBonus, label: t('subsiteAdmin.users.softDelete.checkBonus') },
+    { key: 'recharge', ok: c.zeroRecharge, label: t('subsiteAdmin.users.softDelete.checkRecharge') },
+    { key: 'usage', ok: c.zeroUsage, label: t('subsiteAdmin.users.softDelete.checkUsage') },
   ]
 })
 
 const allChecksPassed = computed(
   () => Boolean(props.user?.can_soft_delete) && checklistItems.value.every((item) => item.ok),
 )
+
+const canSubmit = computed(() =>
+  isBatchMode.value ? eligibleBatchUsers.value.length > 0 : Boolean(props.user) && allChecksPassed.value,
+)
+
+const confirmLabel = computed(() => {
+  if (submitting.value && batchProgress.value) {
+    return t('subsiteAdmin.users.softDelete.batchProgress', batchProgress.value)
+  }
+  if (isBatchMode.value) {
+    return t('subsiteAdmin.users.softDelete.batchConfirmButton', { count: eligibleBatchUsers.value.length })
+  }
+  return t('subsiteAdmin.users.softDelete.confirmButton')
+})
 
 function parseBlockReasons(raw: unknown): string[] {
   if (Array.isArray(raw)) {
@@ -208,9 +307,84 @@ function handleClose() {
   emit('close')
 }
 
+function extractSoftDeleteError(error: unknown): string {
+  const errObj = error as {
+    response?: {
+      data?: {
+        details?: { reasons?: string[] | string }
+        metadata?: { reasons?: string[] | string }
+        code?: string
+      }
+    }
+    details?: { reasons?: string[] | string }
+    metadata?: { reasons?: string[] | string }
+  }
+  const reasons = [
+    errObj?.response?.data?.details?.reasons,
+    errObj?.response?.data?.metadata?.reasons,
+    errObj?.details?.reasons,
+    errObj?.metadata?.reasons,
+  ]
+    .map(parseBlockReasons)
+    .find((list) => list.length > 0)
+  if (reasons && reasons.length > 0) {
+    return formatSubsiteSoftDeleteBlockReasons(reasons, t, te)
+  }
+  return extractSubsiteErrorMessage(error, t('common.unknownError'), t)
+}
+
 async function handleConfirm() {
+  if (submitting.value || !canSubmit.value) return
+  if (isBatchMode.value) {
+    const targets = [...eligibleBatchUsers.value]
+    if (targets.length === 0) return
+    submitting.value = true
+    errorMessage.value = ''
+    batchProgress.value = { done: 0, total: targets.length }
+    const succeededIds: number[] = []
+    let failedCount = 0
+    let lastError = ''
+    let stepUpCancelled = false
+    try {
+      for (const target of targets) {
+        try {
+          await subsiteAdminAPI.softDeleteUser(target.id)
+          succeededIds.push(target.id)
+        } catch (error) {
+          if (isStepUpCancelled(error)) {
+            stepUpCancelled = true
+            break
+          }
+          failedCount += 1
+          lastError = extractSoftDeleteError(error)
+        } finally {
+          batchProgress.value = { done: succeededIds.length + failedCount, total: targets.length }
+        }
+      }
+      if (succeededIds.length > 0) {
+        emit('batch-deleted', succeededIds)
+      }
+      if (stepUpCancelled) return
+      if (failedCount === 0 && succeededIds.length > 0) {
+        appStore.showSuccess(t('subsiteAdmin.users.softDelete.batchSuccess', { count: succeededIds.length }))
+        emit('close')
+      } else if (succeededIds.length > 0) {
+        appStore.showWarning(
+          t('subsiteAdmin.users.softDelete.batchPartial', { succeeded: succeededIds.length, failed: failedCount }),
+        )
+        emit('close')
+      } else {
+        errorMessage.value = lastError || t('subsiteAdmin.users.softDelete.ineligibleFallback')
+      }
+    } finally {
+      submitting.value = false
+      batchProgress.value = null
+    }
+    return
+  }
+
   const target = props.user
-  if (!target || submitting.value || !allChecksPassed.value) return
+  if (!target || !allChecksPassed.value) return
   submitting.value = true
   errorMessage.value = ''
   try {
@@ -220,30 +394,7 @@ async function handleConfirm() {
     emit('close')
   } catch (error) {
     if (isStepUpCancelled(error)) return
-    const errObj = error as {
-      response?: {
-        data?: {
-          details?: { reasons?: string[] | string }
-          metadata?: { reasons?: string[] | string }
-          code?: string
-        }
-      }
-      details?: { reasons?: string[] | string }
-      metadata?: { reasons?: string[] | string }
-    }
-    const reasons = [
-      errObj?.response?.data?.details?.reasons,
-      errObj?.response?.data?.metadata?.reasons,
-      errObj?.details?.reasons,
-      errObj?.metadata?.reasons,
-    ]
-      .map(parseBlockReasons)
-      .find((list) => list.length > 0)
-    if (reasons && reasons.length > 0) {
-      errorMessage.value = formatSubsiteSoftDeleteBlockReasons(reasons, t, te)
-    } else {
-      errorMessage.value = extractSubsiteErrorMessage(error, t('common.unknownError'), t)
-    }
+    errorMessage.value = extractSoftDeleteError(error)
   } finally {
     submitting.value = false
   }
