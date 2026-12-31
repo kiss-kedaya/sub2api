@@ -268,11 +268,12 @@ export function formatSubsiteRelativeTime(
   value: string | null | undefined,
   t: SubsiteTranslateFn,
   nowMs = Date.now(),
+  emptyKey = 'subsiteAdmin.users.neverLoggedIn',
 ): string {
-  if (!value) return t('subsiteAdmin.users.neverLoggedIn')
+  if (!value) return t(emptyKey)
   const parsed = new Date(value)
   const ts = parsed.getTime()
-  if (Number.isNaN(ts)) return t('subsiteAdmin.users.neverLoggedIn')
+  if (Number.isNaN(ts)) return t(emptyKey)
 
   const diffSec = Math.floor((nowMs - ts) / 1000)
   if (diffSec < 60) return t('subsiteAdmin.users.relativeTime.justNow')

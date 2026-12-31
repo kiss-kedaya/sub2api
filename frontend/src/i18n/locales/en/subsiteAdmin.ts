@@ -870,6 +870,7 @@ export default {
       spent: 'Spent',
       recharged: 'Recharged',
       groups: 'Groups & Rates',
+      lastActiveAt: 'Last Active',
       lastLoginAt: 'Last Login',
       joinedAt: 'Joined',
       actions: 'Actions'
@@ -897,6 +898,7 @@ export default {
     },
     sort: {
       createdAt: 'Joined',
+      lastActiveAt: 'Last Active',
       lastLoginAt: 'Last Login',
       id: 'User ID',
       email: 'Email',
@@ -989,6 +991,7 @@ export default {
     restoreKeyPlatformLockedBadge: 'Platform Locked',
     restoreKeyPlatformLockedHint: 'Locked by platform risk control or super admin; cannot be restored by subsite',
     restoreKeyBlockedHint: 'This key cannot be restored here',
+    neverActive: 'Never active',
     neverLoggedIn: 'Never logged in',
     relativeTime: {
       justNow: 'Just now',
@@ -1007,6 +1010,15 @@ export default {
       irreversibleHint: 'Soft-deleting automatically revokes all API keys and signs the account out. Requires 2FA step-up verification and cannot be undone from the console.',
       confirmButton: 'Confirm Delete',
       success: 'Deleted test account {email}',
+      batchButton: 'Delete Test Accounts ({count})',
+      batchDialogTitle: 'Batch Delete Test / Inactive Accounts',
+      batchSummary: 'Ready to safely soft-delete {count} zero-trace test account(s)',
+      batchSkippedNote: '{count} other selected account(s) have balance, recharge, or usage history and will be skipped automatically.',
+      batchNoneEligibleHint: 'None of the selected accounts meet the 0-balance, 0-recharge, 0-usage requirement',
+      batchConfirmButton: 'Confirm Delete ({count})',
+      batchProgress: 'Deleting {done}/{total}...',
+      batchSuccess: 'Deleted {count} test account(s)',
+      batchPartial: 'Deleted {succeeded} test account(s); {failed} skipped or failed',
       ineligibleFallback: 'Only 0-balance, 0-recharge, 0-usage test accounts can be deleted',
       blockedTooltip: 'Cannot delete: {reasons}',
       reasons: {

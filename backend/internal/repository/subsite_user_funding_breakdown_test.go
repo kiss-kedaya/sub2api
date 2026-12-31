@@ -217,17 +217,17 @@ func TestListSubsiteUsers_FundingBreakdownBatchSQL(t *testing.T) {
 
 	userCols := []string{
 		"id", "email", "username", "status", "balance_disabled",
-		"balance", "total_recharged", "restrict_public_groups", "subsite_id", "last_login_at", "created_at", "note",
+		"balance", "total_recharged", "restrict_public_groups", "subsite_id", "last_login_at", "last_active_at", "created_at", "note",
 	}
-	mock.ExpectQuery(`(?s)SELECT u\.id, u\.email, COALESCE\(u\.username, ''\), u\.status, u\.balance_disabled,\s+u\.balance::double precision, u\.total_recharged::double precision,\s+u\.restrict_public_groups, u\.subsite_id, u\.last_login_at, u\.created_at,\s+COALESCE\(n\.note, ''\)\s+FROM users u\s+LEFT JOIN subsite_user_notes n ON n\.subsite_id = \$1 AND n\.user_id = u\.id`).
+	mock.ExpectQuery(`(?s)SELECT u\.id, u\.email, COALESCE\(u\.username, ''\), u\.status, u\.balance_disabled,\s+u\.balance::double precision, u\.total_recharged::double precision,\s+u\.restrict_public_groups, u\.subsite_id, u\.last_login_at, u\.last_active_at, u\.created_at,\s+COALESCE\(n\.note, ''\)\s+FROM users u\s+LEFT JOIN subsite_user_notes n ON n\.subsite_id = \$1 AND n\.user_id = u\.id`).
 		WithArgs(subsiteID, 20, 0).
 		WillReturnRows(sqlmock.NewRows(userCols).
-			AddRow(int64(101), "transfer@sub.test", "TransferOnly", "active", false, 35.0, 0.0, false, subsiteID, now, now, "VIP").
-			AddRow(int64(102), "self@sub.test", "SelfOnly", "active", false, 60.0, 100.0, false, subsiteID, now, now, "").
-			AddRow(int64(103), "redeem@sub.test", "RedeemOnly", "active", false, 20.0, 30.0, false, subsiteID, now, now, "").
-			AddRow(int64(104), "mixed@sub.test", "MixedUser", "active", false, 45.0, 100.0, false, subsiteID, now, now, "").
-			AddRow(int64(105), "zero@sub.test", "ZeroUser", "active", false, 0.0, 0.0, false, subsiteID, nil, now, "").
-			AddRow(int64(106), "debt-redeem@sub.test", "DebtRedeemUser", "active", false, 25.0, 125.0, false, subsiteID, now, now, ""))
+			AddRow(int64(101), "transfer@sub.test", "TransferOnly", "active", false, 35.0, 0.0, false, subsiteID, now, now, now, "VIP").
+			AddRow(int64(102), "self@sub.test", "SelfOnly", "active", false, 60.0, 100.0, false, subsiteID, now, now, now, "").
+			AddRow(int64(103), "redeem@sub.test", "RedeemOnly", "active", false, 20.0, 30.0, false, subsiteID, now, now, now, "").
+			AddRow(int64(104), "mixed@sub.test", "MixedUser", "active", false, 45.0, 100.0, false, subsiteID, now, now, now, "").
+			AddRow(int64(105), "zero@sub.test", "ZeroUser", "active", false, 0.0, 0.0, false, subsiteID, nil, nil, now, "").
+			AddRow(int64(106), "debt-redeem@sub.test", "DebtRedeemUser", "active", false, 25.0, 125.0, false, subsiteID, now, now, now, ""))
 
 	mock.ExpectQuery(`SELECT user_id, group_id FROM user_allowed_groups WHERE user_id = ANY\(\$1\)`).
 		WithArgs(pq.Array(ids)).
@@ -242,9 +242,9 @@ func TestListSubsiteUsers_FundingBreakdownBatchSQL(t *testing.T) {
 			AddRow(int64(104), 90.0, int64(60), now).
 			AddRow(int64(106), 100.0, int64(40), now))
 
-	mock.ExpectQuery(`SELECT user_id, COUNT\(\*\) FROM api_keys WHERE user_id = ANY\(\$1\) AND deleted_at IS NULL GROUP BY user_id`).
+	mock.ExpectQuery(`SELECT user_id, COUNT\(\*\), MAX\(last_used_at\) FROM api_keys WHERE user_id = ANY\(\$1\) AND deleted_at IS NULL GROUP BY user_id`).
 		WithArgs(pq.Array(ids)).
-		WillReturnRows(sqlmock.NewRows([]string{"user_id", "cnt"}))
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "cnt", "max_last_used_at"}))
 
 	mock.ExpectQuery(`(?s)FROM subsite_user_group_rates\s+WHERE subsite_id = \$1 AND user_id = ANY\(\$2\)`).
 		WithArgs(subsiteID, pq.Array(ids)).
@@ -404,12 +404,12 @@ func TestGetSubsiteUserByID_FundingBreakdown(t *testing.T) {
 
 	userCols := []string{
 		"id", "email", "username", "status", "balance_disabled",
-		"balance", "total_recharged", "restrict_public_groups", "subsite_id", "last_login_at", "created_at", "note",
+		"balance", "total_recharged", "restrict_public_groups", "subsite_id", "last_login_at", "last_active_at", "created_at", "note",
 	}
-	mock.ExpectQuery(`(?s)SELECT u\.id, u\.email, COALESCE\(u\.username, ''\), u\.status, u\.balance_disabled,\s+u\.balance::double precision, u\.total_recharged::double precision,\s+u\.restrict_public_groups, u\.subsite_id, u\.last_login_at, u\.created_at,\s+COALESCE\(n\.note, ''\)\s+FROM users u\s+LEFT JOIN subsite_user_notes n ON n\.subsite_id = \$2 AND n\.user_id = u\.id\s+WHERE u\.id = \$1 AND u\.subsite_id = \$2 AND u\.deleted_at IS NULL`).
+	mock.ExpectQuery(`(?s)SELECT u\.id, u\.email, COALESCE\(u\.username, ''\), u\.status, u\.balance_disabled,\s+u\.balance::double precision, u\.total_recharged::double precision,\s+u\.restrict_public_groups, u\.subsite_id, u\.last_login_at, u\.last_active_at, u\.created_at,\s+COALESCE\(n\.note, ''\)\s+FROM users u\s+LEFT JOIN subsite_user_notes n ON n\.subsite_id = \$2 AND n\.user_id = u\.id\s+WHERE u\.id = \$1 AND u\.subsite_id = \$2 AND u\.deleted_at IS NULL`).
 		WithArgs(userID, subsiteID).
 		WillReturnRows(sqlmock.NewRows(userCols).
-			AddRow(userID, "mixed@sub.test", "MixedUser", "active", false, 45.0, 100.0, false, subsiteID, now, now, "Owner note"))
+			AddRow(userID, "mixed@sub.test", "MixedUser", "active", false, 45.0, 100.0, false, subsiteID, now, now, now, "Owner note"))
 
 	mock.ExpectQuery(`SELECT user_id, group_id FROM user_allowed_groups WHERE user_id = ANY\(\$1\)`).
 		WithArgs(pq.Array(ids)).
@@ -420,9 +420,9 @@ func TestGetSubsiteUserByID_FundingBreakdown(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "spent", "reqs", "max_bucket"}).
 			AddRow(userID, 25.0, int64(12), now))
 
-	mock.ExpectQuery(`SELECT user_id, COUNT\(\*\) FROM api_keys WHERE user_id = ANY\(\$1\) AND deleted_at IS NULL GROUP BY user_id`).
+	mock.ExpectQuery(`SELECT user_id, COUNT\(\*\), MAX\(last_used_at\) FROM api_keys WHERE user_id = ANY\(\$1\) AND deleted_at IS NULL GROUP BY user_id`).
 		WithArgs(pq.Array(ids)).
-		WillReturnRows(sqlmock.NewRows([]string{"user_id", "cnt"}))
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "cnt", "max_last_used_at"}))
 
 	mock.ExpectQuery(`(?s)FROM subsite_user_group_rates\s+WHERE subsite_id = \$1 AND user_id = ANY\(\$2\)`).
 		WithArgs(subsiteID, pq.Array(ids)).
@@ -493,7 +493,7 @@ func TestListSubsiteUsers_EmptyPageSkipsEnrichment(t *testing.T) {
 
 	userCols := []string{
 		"id", "email", "username", "status", "balance_disabled",
-		"balance", "total_recharged", "restrict_public_groups", "subsite_id", "last_login_at", "created_at",
+		"balance", "total_recharged", "restrict_public_groups", "subsite_id", "last_login_at", "last_active_at", "created_at",
 	}
 	mock.ExpectQuery(`(?s)FROM users u`).
 		WithArgs(int64(7), 20, 0).
@@ -610,15 +610,15 @@ func TestListSubsiteUsers_RefundDeductionAndTransientAudit(t *testing.T) {
 
 	userCols := []string{
 		"id", "email", "username", "status", "balance_disabled",
-		"balance", "total_recharged", "restrict_public_groups", "subsite_id", "last_login_at", "created_at", "note",
+		"balance", "total_recharged", "restrict_public_groups", "subsite_id", "last_login_at", "last_active_at", "created_at", "note",
 	}
 	mock.ExpectQuery(`(?s)FROM users u`).
 		WithArgs(subsiteID, 20, 0).
 		WillReturnRows(sqlmock.NewRows(userCols).
-			AddRow(int64(201), "full@sub.test", "Full", "active", false, 0.0, 100.0, false, subsiteID, now, now, "").
-			AddRow(int64(202), "partial@sub.test", "Partial", "active", false, 60.0, 100.0, false, subsiteID, now, now, "").
-			AddRow(int64(203), "transient@sub.test", "Transient", "active", false, 70.0, 100.0, false, subsiteID, now, now, "").
-			AddRow(int64(204), "clean@sub.test", "Clean", "active", false, 80.0, 80.0, false, subsiteID, now, now, ""))
+			AddRow(int64(201), "full@sub.test", "Full", "active", false, 0.0, 100.0, false, subsiteID, now, now, now, "").
+			AddRow(int64(202), "partial@sub.test", "Partial", "active", false, 60.0, 100.0, false, subsiteID, now, now, now, "").
+			AddRow(int64(203), "transient@sub.test", "Transient", "active", false, 70.0, 100.0, false, subsiteID, now, now, now, "").
+			AddRow(int64(204), "clean@sub.test", "Clean", "active", false, 80.0, 80.0, false, subsiteID, now, now, now, ""))
 
 	mock.ExpectQuery(`SELECT user_id, group_id FROM user_allowed_groups`).
 		WithArgs(pq.Array(ids)).
@@ -626,9 +626,9 @@ func TestListSubsiteUsers_RefundDeductionAndTransientAudit(t *testing.T) {
 	mock.ExpectQuery(`(?s)FROM usage_dashboard_hourly_users`).
 		WithArgs(pq.Array(ids)).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "spent", "reqs", "max_bucket"}))
-	mock.ExpectQuery(`SELECT user_id, COUNT\(\*\) FROM api_keys`).
+	mock.ExpectQuery(`SELECT user_id, COUNT\(\*\), MAX\(last_used_at\) FROM api_keys`).
 		WithArgs(pq.Array(ids)).
-		WillReturnRows(sqlmock.NewRows([]string{"user_id", "cnt"}))
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "cnt", "max_last_used_at"}))
 	mock.ExpectQuery(`(?s)FROM subsite_user_group_rates`).
 		WithArgs(subsiteID, pq.Array(ids)).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "group_id", "rate_multiplier"}))
@@ -750,6 +750,20 @@ func TestListSubsiteUsers_SortWhitelistAndSQL(t *testing.T) {
 			wantOrderBy: "ORDER BY u.last_login_at ASC NULLS LAST, u.id ASC",
 		},
 		{
+			name:        "last_active_at DESC NULLS LAST joins api_keys",
+			sortBy:      "last_active_at",
+			sortOrder:   "desc",
+			wantJoin:    "active_key_agg",
+			wantOrderBy: "ORDER BY GREATEST(u.last_active_at, u.last_login_at, active_key_agg.last_key_used_at) DESC NULLS LAST, u.id DESC",
+		},
+		{
+			name:        "last_active_at ASC NULLS LAST joins api_keys",
+			sortBy:      "last_active_at",
+			sortOrder:   "asc",
+			wantJoin:    "active_key_agg",
+			wantOrderBy: "ORDER BY GREATEST(u.last_active_at, u.last_login_at, active_key_agg.last_key_used_at) ASC NULLS LAST, u.id ASC",
+		},
+		{
 			name:        "status ASC",
 			sortBy:      "status",
 			sortOrder:   "asc",
@@ -840,3 +854,74 @@ func TestListSubsiteUsers_SortWhitelistAndSQL(t *testing.T) {
 
 // Keep decimal import explicitly exercised if helper calls shift.
 var _ = decimal.Zero
+
+func TestGetSubsiteUserByID_LastActiveAtCombinesWebAndAPIKeyUsage(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo, ok := NewSubsiteRepository(db).(*subsiteRepository)
+	require.True(t, ok)
+
+	ctx := context.Background()
+	const subsiteID, userID = int64(7), int64(13570)
+	ids := []int64{userID}
+	loginAt := time.Date(2026, 12, 8, 8, 17, 0, 0, time.UTC)
+	webActiveAt := time.Date(2026, 12, 31, 11, 52, 0, 0, time.UTC)
+	hourlyBucketAt := time.Date(2026, 12, 31, 13, 0, 0, 0, time.UTC)
+	apiKeyUsedAt := time.Date(2026, 12, 31, 13, 44, 0, 0, time.UTC)
+
+	userCols := []string{
+		"id", "email", "username", "status", "balance_disabled",
+		"balance", "total_recharged", "restrict_public_groups", "subsite_id", "last_login_at", "last_active_at", "created_at", "note",
+	}
+	mock.ExpectQuery(`(?s)SELECT u\.id, u\.email, .* FROM users u\s+LEFT JOIN subsite_user_notes n ON n\.subsite_id = \$2 AND n\.user_id = u\.id\s+WHERE u\.id = \$1 AND u\.subsite_id = \$2 AND u\.deleted_at IS NULL`).
+		WithArgs(userID, subsiteID).
+		WillReturnRows(sqlmock.NewRows(userCols).
+			AddRow(userID, "daily-api@sub.test", "DailyAPI", "active", false, 50.0, 100.0, false, subsiteID, loginAt, webActiveAt, loginAt, ""))
+
+	mock.ExpectQuery(`SELECT user_id, group_id FROM user_allowed_groups`).
+		WithArgs(pq.Array(ids)).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "group_id"}))
+	mock.ExpectQuery(`(?s)FROM usage_dashboard_hourly_users`).
+		WithArgs(pq.Array(ids)).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "spent", "reqs", "max_bucket"}).
+			AddRow(userID, 25.0, int64(300), hourlyBucketAt))
+	mock.ExpectQuery(`SELECT user_id, COUNT\(\*\), MAX\(last_used_at\) FROM api_keys`).
+		WithArgs(pq.Array(ids)).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "cnt", "max_last_used_at"}).
+			AddRow(userID, int64(2), apiKeyUsedAt))
+	mock.ExpectQuery(`(?s)FROM subsite_user_group_rates`).
+		WithArgs(subsiteID, pq.Array(ids)).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "group_id", "rate_multiplier"}))
+	mock.ExpectQuery(`(?s)FROM subsite_bonus_wallets`).
+		WithArgs(subsiteID, pq.Array(ids)).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "balance"}))
+	mock.ExpectQuery(`(?s)FROM subsite_commission_ledger`).
+		WithArgs(subsiteID, pq.Array(ids)).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "transfer"}))
+	mock.ExpectQuery(`(?s)FROM redeem_codes`).
+		WithArgs(subsiteID, pq.Array(ids)).
+		WillReturnRows(sqlmock.NewRows([]string{"used_by", "redeem"}))
+	mock.ExpectQuery(`(?s)FROM user_debt_clawbacks`).
+		WithArgs(subsiteID, pq.Array(ids)).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "debt_repaid"}))
+	mock.ExpectQuery(`(?s)FROM subsite_offline_clawbacks`).
+		WithArgs(subsiteID, pq.Array(ids)).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "clawback"}))
+	mock.ExpectQuery(`(?s)FROM billing_balance_settlements`).
+		WithArgs(pq.Array(ids)).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "unsettled"}))
+	mock.ExpectQuery(`(?s)FROM payment_orders`).
+		WithArgs(userID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "status", "amount", "refund_amount"}))
+
+	got, err := repo.GetSubsiteUserByID(ctx, subsiteID, userID)
+	require.NoError(t, err)
+	require.NotNil(t, got.LastLoginAt)
+	require.True(t, got.LastLoginAt.Equal(loginAt), "last_login_at stays true web login timestamp")
+	require.NotNil(t, got.LastActiveAt)
+	require.True(t, got.LastActiveAt.Equal(apiKeyUsedAt), "last_active_at must reflect latest exact API key call")
+	require.Equal(t, int64(2), got.APIKeysCount)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

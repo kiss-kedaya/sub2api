@@ -32,8 +32,8 @@ func TestSubsiteRepo_ListSubsiteUsers_ExcludeDisabledClause(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "email", "username", "status", "balance_disabled",
 			"balance", "total_recharged", "restrict_public_groups",
-			"subsite_id", "last_login_at", "created_at", "note",
-		}).AddRow(int64(101), "active@example.com", "active", service.StatusActive, false, 0.0, 0.0, false, int64(88), nil, now, ""))
+			"subsite_id", "last_login_at", "last_active_at", "created_at", "note",
+		}).AddRow(int64(101), "active@example.com", "active", service.StatusActive, false, 0.0, 0.0, false, int64(88), nil, nil, now, ""))
 
 	mock.ExpectQuery(`(?s)SELECT user_id, group_id FROM user_allowed_groups`).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "group_id"}))
@@ -44,7 +44,7 @@ func TestSubsiteRepo_ListSubsiteUsers_ExcludeDisabledClause(t *testing.T) {
 	mock.ExpectQuery(`(?s)FROM subsite_bonus_wallets`).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "balance"}))
 	mock.ExpectQuery(`(?s)FROM api_keys`).
-		WillReturnRows(sqlmock.NewRows([]string{"user_id", "cnt"}))
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "cnt", "max_last_used_at"}))
 	mock.ExpectQuery(`(?s)FROM subsite_user_group_rates`).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "group_id", "rate_multiplier"}))
 	mock.ExpectQuery(`(?s)FROM subsite_commission_ledger`).
@@ -79,8 +79,8 @@ func TestSubsiteRepo_ListSubsiteUsers_ExcludeUnrechargedClause(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "email", "username", "status", "balance_disabled",
 			"balance", "total_recharged", "restrict_public_groups",
-			"subsite_id", "last_login_at", "created_at", "note",
-		}).AddRow(int64(102), "funded@example.com", "funded", service.StatusActive, false, 12.5, 50.0, false, int64(88), nil, now, ""))
+			"subsite_id", "last_login_at", "last_active_at", "created_at", "note",
+		}).AddRow(int64(102), "funded@example.com", "funded", service.StatusActive, false, 12.5, 50.0, false, int64(88), nil, nil, now, ""))
 
 	mock.ExpectQuery(`(?s)SELECT user_id, group_id FROM user_allowed_groups`).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "group_id"}))
@@ -90,7 +90,7 @@ func TestSubsiteRepo_ListSubsiteUsers_ExcludeUnrechargedClause(t *testing.T) {
 	mock.ExpectQuery(`(?s)FROM subsite_bonus_wallets`).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "balance"}))
 	mock.ExpectQuery(`(?s)FROM api_keys`).
-		WillReturnRows(sqlmock.NewRows([]string{"user_id", "cnt"}))
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "cnt", "max_last_used_at"}))
 	mock.ExpectQuery(`(?s)FROM subsite_user_group_rates`).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "group_id", "rate_multiplier"}))
 	mock.ExpectQuery(`(?s)FROM subsite_commission_ledger`).
@@ -109,7 +109,7 @@ func TestSubsiteRepo_ListSubsiteUsers_ExcludeUnrechargedClause(t *testing.T) {
 
 func TestSubsiteUserListJoinsAndOrder_ExcludeUnrechargedComposition(t *testing.T) {
 	sortKeys := []string{
-		"", "id", "email", "user", "username", "status", "balance", "created_at",
+		"", "id", "email", "user", "username", "status", "balance", "created_at", "last_login_at", "last_active_at",
 		"total_recharged", "total_funded", "funding_breakdown", "total_spent", "usage",
 	}
 

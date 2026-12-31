@@ -870,6 +870,7 @@ export default {
       spent: '累计消费',
       recharged: '累计充值',
       groups: '分组与专属价',
+      lastActiveAt: '最近活跃',
       lastLoginAt: '上次登录',
       joinedAt: '注册时间',
       actions: '操作'
@@ -897,6 +898,7 @@ export default {
     },
     sort: {
       createdAt: '注册时间',
+      lastActiveAt: '最近活跃',
       lastLoginAt: '上次登录',
       id: '用户 ID',
       email: '用户邮箱',
@@ -989,6 +991,7 @@ export default {
     restoreKeyPlatformLockedBadge: '平台锁定',
     restoreKeyPlatformLockedHint: '该密钥由平台风控或超级管理员锁定，分站无权恢复',
     restoreKeyBlockedHint: '该密钥当前不可由分站恢复',
+    neverActive: '暂无活跃',
     neverLoggedIn: '从未登录',
     relativeTime: {
       justNow: '刚刚',
@@ -1007,6 +1010,15 @@ export default {
       irreversibleHint: '执行软删除后将自动吊销该账号全部 API 密钥并清除登录状态，此操作需通过 2FA 二次验证且不可在前端撤销。',
       confirmButton: '确认删除测试号',
       success: '已安全删除测试号 {email}',
+      batchButton: '批量删除测试号 ({count})',
+      batchDialogTitle: '批量安全删除测试号 / 僵尸号',
+      batchSummary: '即将安全软删除 {count} 个符合零足迹条件的测试号',
+      batchSkippedNote: '已勾选中的另 {count} 个账号存在余额、充值或消费记录，已自动跳过保护。',
+      batchNoneEligibleHint: '当前勾选的账号均不符合 0 余额、0 充值、0 消费条件，无法删除',
+      batchConfirmButton: '确认批量删除 ({count})',
+      batchProgress: '正在安全删除 {done}/{total}...',
+      batchSuccess: '已安全删除 {count} 个测试号',
+      batchPartial: '已删除 {succeeded} 个测试号，{failed} 个因状态变化被跳过或失败',
       ineligibleFallback: '仅支持删除 0 余额、无充值、无消费的测试号',
       blockedTooltip: '不可删除：{reasons}',
       reasons: {

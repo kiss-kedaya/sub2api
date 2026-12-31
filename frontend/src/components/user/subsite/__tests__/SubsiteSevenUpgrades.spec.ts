@@ -453,5 +453,74 @@ describe('Subsite 7-feature modular components', () => {
     await flushPromises()
     expect(apiMock.softDeleteUser).toHaveBeenCalledWith(910004)
     expect(eligibleWrapper.emitted('deleted')).toEqual([[910004]])
+
+    // Batch mode filters out ineligible users automatically and deletes eligible accounts sequentially
+    apiMock.softDeleteUser.mockReset()
+    apiMock.softDeleteUser.mockResolvedValue({ deleted: true })
+    const batchWrapper = mount(SubsiteDeleteUserDialog, {
+      props: {
+        show: true,
+        user: null,
+        users: [
+          {
+            id: 910001,
+            email: 'paid@example.test',
+            username: 'Paid',
+            status: 'active',
+            balance: 10,
+            bonus_balance: 0,
+            total_spent: 5,
+            total_recharged: 15,
+            total_requests: 20,
+            allowed_groups: null,
+            last_login_at: null,
+            can_soft_delete: false,
+            soft_delete_block_reasons: ['non_zero_balance'],
+            created_at: '2026-12-20T00:00:00Z',
+          },
+          {
+            id: 910005,
+            email: 'zombie-a@example.test',
+            username: 'ZombieA',
+            status: 'active',
+            balance: 0,
+            bonus_balance: 0,
+            total_spent: 0,
+            total_recharged: 0,
+            total_requests: 0,
+            allowed_groups: null,
+            last_login_at: null,
+            can_soft_delete: true,
+            created_at: '2026-12-21T00:00:00Z',
+          },
+          {
+            id: 910006,
+            email: 'zombie-b@example.test',
+            username: 'ZombieB',
+            status: 'active',
+            balance: 0,
+            bonus_balance: 0,
+            total_spent: 0,
+            total_recharged: 0,
+            total_requests: 0,
+            allowed_groups: null,
+            last_login_at: null,
+            can_soft_delete: true,
+            created_at: '2026-12-22T00:00:00Z',
+          },
+        ],
+      },
+      global: { stubs: commonStubs },
+    })
+    expect(batchWrapper.find('[data-testid="soft-delete-batch-skipped-note"]').exists()).toBe(true)
+    expect(batchWrapper.find('[data-testid="soft-delete-batch-item-910001"]').exists()).toBe(false)
+    expect(batchWrapper.find('[data-testid="soft-delete-batch-item-910005"]').exists()).toBe(true)
+    expect(batchWrapper.find('[data-testid="soft-delete-batch-item-910006"]').exists()).toBe(true)
+    await batchWrapper.get('[data-testid="confirm-soft-delete-user-btn"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.softDeleteUser).toHaveBeenCalledTimes(2)
+    expect(apiMock.softDeleteUser).toHaveBeenNthCalledWith(1, 910005)
+    expect(apiMock.softDeleteUser).toHaveBeenNthCalledWith(2, 910006)
+    expect(batchWrapper.emitted('batch-deleted')).toEqual([[[910005, 910006]]])
   })
 })

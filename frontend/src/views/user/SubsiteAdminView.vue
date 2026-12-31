@@ -3011,6 +3011,22 @@
                   data-testid="users-batch-groups"
                   @click="openUsersBatchGroupsDialog"
                 />
+                <UButton
+                  size="xs"
+                  color="error"
+                  variant="outline"
+                  icon="i-kubai-trash"
+                  :loading="batchRunningUsers"
+                  :disabled="selectedDeletableUsers.length === 0"
+                  :title="
+                    selectedDeletableUsers.length === 0
+                      ? t('subsiteAdmin.users.softDelete.batchNoneEligibleHint')
+                      : undefined
+                  "
+                  :label="t('subsiteAdmin.users.softDelete.batchButton', { count: selectedDeletableUsers.length })"
+                  data-testid="users-batch-soft-delete"
+                  @click="openUsersBatchSoftDeleteDialog"
+                />
               </SubsiteBatchBar>
             </div>
 
@@ -3159,12 +3175,12 @@
                 <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-0.5 text-[11px] text-muted">
                   <span
                     class="inline-flex items-center gap-1"
-                    :title="row.last_login_at ? formatSubsiteDateTime(row.last_login_at) : undefined"
-                    :data-testid="`mobile-subsite-user-last-login-${row.id}`"
+                    :title="formatUserActivityTooltip(row)"
+                    :data-testid="`mobile-subsite-user-last-active-${row.id}`"
                   >
-                    <span>{{ t('subsiteAdmin.users.columns.lastLoginAt') }}:</span>
-                    <span :class="row.last_login_at ? 'font-medium text-default' : 'text-dimmed'">
-                      {{ formatSubsiteRelativeTime(row.last_login_at, t) }}
+                    <span>{{ t('subsiteAdmin.users.columns.lastActiveAt') }}:</span>
+                    <span :class="effectiveUserLastActiveAt(row) ? 'font-medium text-default' : 'text-dimmed'">
+                      {{ formatSubsiteRelativeTime(effectiveUserLastActiveAt(row), t, undefined, 'subsiteAdmin.users.neverActive') }}
                     </span>
                   </span>
                   <span class="tabular-nums text-dimmed">
@@ -3381,14 +3397,14 @@
                   </div>
                 </template>
 
-                <template #cell-last_login_at="{ row }">
+                <template #cell-last_active_at="{ row }">
                   <span
                     class="whitespace-nowrap text-xs tabular-nums"
-                    :class="row.last_login_at ? 'text-default' : 'text-dimmed'"
-                    :title="row.last_login_at ? formatSubsiteDateTime(row.last_login_at) : undefined"
-                    :data-testid="`subsite-user-last-login-${row.id}`"
+                    :class="effectiveUserLastActiveAt(row) ? 'text-default' : 'text-dimmed'"
+                    :title="formatUserActivityTooltip(row)"
+                    :data-testid="`subsite-user-last-active-${row.id}`"
                   >
-                    {{ formatSubsiteRelativeTime(row.last_login_at, t) }}
+                    {{ formatSubsiteRelativeTime(effectiveUserLastActiveAt(row), t, undefined, 'subsiteAdmin.users.neverActive') }}
                   </span>
                 </template>
 
@@ -4423,6 +4439,16 @@
               <h3 class="text-sm font-semibold text-highlighted">{{ t('subsiteAdmin.users.accountStatusSection') }}</h3>
               <span
                 class="inline-flex items-center gap-1 rounded-md bg-elevated px-2 py-0.5 text-[11px] text-muted"
+                :title="effectiveUserLastActiveAt(managingUser) ? formatSubsiteDateTime(effectiveUserLastActiveAt(managingUser)) : undefined"
+                data-testid="manage-user-last-active"
+              >
+                <span>{{ t('subsiteAdmin.users.columns.lastActiveAt') }}:</span>
+                <span :class="effectiveUserLastActiveAt(managingUser) ? 'font-medium text-highlighted' : 'text-dimmed'">
+                  {{ formatSubsiteRelativeTime(effectiveUserLastActiveAt(managingUser), t, undefined, 'subsiteAdmin.users.neverActive') }}
+                </span>
+              </span>
+              <span
+                class="inline-flex items-center gap-1 rounded-md bg-elevated px-2 py-0.5 text-[11px] text-muted"
                 :title="managingUser.last_login_at ? formatSubsiteDateTime(managingUser.last_login_at) : undefined"
                 data-testid="manage-user-last-login"
               >
@@ -5087,10 +5113,12 @@
     />
 
     <SubsiteDeleteUserDialog
-      :show="Boolean(pendingSoftDeleteUser)"
+      :show="Boolean(pendingSoftDeleteUser) || pendingBatchSoftDeleteUsers.length > 0"
       :user="pendingSoftDeleteUser"
-      @close="pendingSoftDeleteUser = null"
+      :users="pendingBatchSoftDeleteUsers"
+      @close="closeSoftDeleteUserDialog"
       @deleted="handleSoftDeleteUserCompleted"
+      @batch-deleted="handleBatchSoftDeleteUsersCompleted"
     />
 
     <SubsiteChannelStatusSortModal
@@ -5475,7 +5503,7 @@ const userColumns = computed<Column[]>(() => [
   { key: 'funding_breakdown', label: t('subsiteAdmin.users.columns.funded'), class: 'text-right', sortable: true },
   { key: 'total_spent', label: t('subsiteAdmin.users.columns.spent'), class: 'text-right', sortable: true },
   { key: 'groups', label: t('subsiteAdmin.users.columns.groups') },
-  { key: 'last_login_at', label: t('subsiteAdmin.users.columns.lastLoginAt'), sortable: true },
+  { key: 'last_active_at', label: t('subsiteAdmin.users.columns.lastActiveAt'), sortable: true },
   { key: 'created_at', label: t('subsiteAdmin.users.columns.joinedAt'), sortable: true },
   { key: 'actions', label: t('subsiteAdmin.users.columns.actions'), class: 'text-right' },
 ])
@@ -7706,12 +7734,36 @@ const SUBSITE_USER_SORT_KEYS = new Set<SubsiteUserSortBy>([
   'total_recharged',
   'total_funded',
   'total_spent',
+  'last_active_at',
   'last_login_at',
   'created_at',
 ])
 
+function effectiveUserLastActiveAt(
+  user: Pick<SubsiteDownstreamUser, 'last_active_at' | 'last_login_at'>,
+): string | null {
+  return user.last_active_at || user.last_login_at || null
+}
+
+function formatUserActivityTooltip(
+  user: Pick<SubsiteDownstreamUser, 'last_active_at' | 'last_login_at'>,
+): string | undefined {
+  const activeAt = effectiveUserLastActiveAt(user)
+  const loginAt = user.last_login_at || null
+  if (!activeAt && !loginAt) return undefined
+  const lines: string[] = []
+  if (activeAt) {
+    lines.push(`${t('subsiteAdmin.users.columns.lastActiveAt')}: ${formatSubsiteDateTime(activeAt)}`)
+  }
+  lines.push(
+    `${t('subsiteAdmin.users.columns.lastLoginAt')}: ${loginAt ? formatSubsiteDateTime(loginAt) : t('subsiteAdmin.users.neverLoggedIn')}`,
+  )
+  return lines.join('\n')
+}
+
 const userSortOptions = computed(() => [
   { value: 'created_at', label: t('subsiteAdmin.users.sort.createdAt') },
+  { value: 'last_active_at', label: t('subsiteAdmin.users.sort.lastActiveAt') },
   { value: 'last_login_at', label: t('subsiteAdmin.users.sort.lastLoginAt') },
   { value: 'id', label: t('subsiteAdmin.users.sort.id') },
   { value: 'balance', label: t('subsiteAdmin.users.sort.balance') },
@@ -8484,17 +8536,46 @@ function softDeleteUserTooltip(user: SubsiteDownstreamUser): string {
   return formatSubsiteSoftDeleteBlockReasons(user.soft_delete_block_reasons, t, te)
 }
 
+const selectedUsersOnPage = computed(() => {
+  const idSet = new Set(userSelection.selectedIds.value)
+  return users.value.filter((u) => idSet.has(u.id))
+})
+
+const selectedDeletableUsers = computed(() =>
+  selectedUsersOnPage.value.filter((u) => Boolean(u.can_soft_delete)),
+)
+
+const pendingBatchSoftDeleteUsers = ref<SubsiteDownstreamUser[]>([])
+
 function openSoftDeleteUserDialog(user: SubsiteDownstreamUser) {
   if (isSubsiteReadOnly.value || !user.can_soft_delete) return
+  pendingBatchSoftDeleteUsers.value = []
   pendingSoftDeleteUser.value = user
 }
 
+function openUsersBatchSoftDeleteDialog() {
+  if (isSubsiteReadOnly.value || selectedDeletableUsers.value.length === 0) return
+  pendingSoftDeleteUser.value = null
+  pendingBatchSoftDeleteUsers.value = [...selectedUsersOnPage.value]
+}
+
+function closeSoftDeleteUserDialog() {
+  pendingSoftDeleteUser.value = null
+  pendingBatchSoftDeleteUsers.value = []
+}
+
 async function handleSoftDeleteUserCompleted(deletedUserId: number) {
-  userSelection.removeMany([deletedUserId])
-  if (managingUser.value?.id === deletedUserId) {
+  await handleBatchSoftDeleteUsersCompleted([deletedUserId])
+}
+
+async function handleBatchSoftDeleteUsersCompleted(deletedUserIds: number[]) {
+  if (deletedUserIds.length === 0) return
+  userSelection.removeMany(deletedUserIds)
+  if (managingUser.value && deletedUserIds.includes(managingUser.value.id)) {
     closeManageUserModal()
   }
-  if (users.value.length <= 1 && usersQuery.page > 1) {
+  const remainingCount = users.value.filter((u) => !deletedUserIds.includes(u.id)).length
+  if (remainingCount === 0 && usersQuery.page > 1) {
     usersQuery.page -= 1
   }
   await Promise.all([loadUsers(), loadOverview()])
