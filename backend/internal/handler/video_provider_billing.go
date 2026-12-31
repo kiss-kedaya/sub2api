@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	middleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -33,6 +34,26 @@ func prepareVideoProviderCompletionBilling(ctx context.Context, h *OpenAIGateway
 	merged.Duration = service.GrokVideoE2EDuration(pending.CreatedAt, time.Now())
 	if pending.VideoWithAudio {
 		merged.VideoWithAudio = true
+	}
+	merged.VideoProvider = pending.Provider
+	merged.VideoInputImageCount = pending.VideoInputImageCount
+	if pending.VideoInputImageSurcharge != nil {
+		v := *pending.VideoInputImageSurcharge
+		merged.VideoInputImageSurcharge = &v
+	}
+	merged.VideoHasInputVideo = pending.HasInputVideo
+	if pending.InputVideoUnitPrice != nil {
+		v := *pending.InputVideoUnitPrice
+		merged.VideoInputUnitPrice = &v
+	}
+	merged.VideoInputReserveSeconds = pending.InputVideoReserveSeconds
+	if pending.VideoTimeMultiplier != nil {
+		v := *pending.VideoTimeMultiplier
+		merged.VideoTimeMultiplier = &v
+	}
+	merged.VideoAddonsFrozen = pending.VideoAddonsFrozen
+	if strings.TrimSpace(merged.VideoResolution) == "" {
+		merged.VideoResolution = pending.VideoResolution
 	}
 	if provider == service.VideoProviderMiniMaxH3 {
 		merged.VideoResolution, merged.VideoDurationSeconds = pending.VideoResolution, pending.VideoDurationSeconds

@@ -11,25 +11,29 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
 
 const (
-	MiniMaxH3EndpointCreate           GrokMediaEndpoint        = "minimax_h3_create"
-	MiniMaxH3EndpointStatus           GrokMediaEndpoint        = "minimax_h3_status"
-	MiniMaxH3EndpointContent          GrokMediaEndpoint        = "minimax_h3_content"
-	OpenAIEndpointCapabilityMiniMaxH3 OpenAIEndpointCapability = "minimax_h3"
-	MiniMaxH3PriceFamily                                       = "minimax-h3"
-	MiniMaxH3PerSecond                                         = "per_second"
-	MiniMaxH3PerRequest                                        = "per_request"
-	miniMaxH3MaxMultipartFieldBytes                            = 64 << 10
+	MiniMaxH3EndpointCreate            GrokMediaEndpoint        = "minimax_h3_create"
+	MiniMaxH3EndpointStatus            GrokMediaEndpoint        = "minimax_h3_status"
+	MiniMaxH3EndpointContent           GrokMediaEndpoint        = "minimax_h3_content"
+	OpenAIEndpointCapabilityMiniMaxH3  OpenAIEndpointCapability = "minimax_h3"
+	MiniMaxH3PriceFamily                                        = "minimax-h3"
+	MiniMaxH3PerSecond                                          = "per_second"
+	MiniMaxH3PerRequest                                         = "per_request"
+	miniMaxH3MaxMultipartFieldBytes                             = 64 << 10
+	miniMaxH3MaxMultipartMetadataBytes                          = 4 << 20
 )
 
 func (e GrokMediaEndpoint) IsMiniMaxH3() bool {
@@ -50,6 +54,289 @@ func parseMiniMaxH3SecondsString(raw string) (int, error) {
 	return duration, nil
 }
 
+func isMiniMaxH3ResolutionKey(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case VideoBillingResolution480P, VideoBillingResolution768P, VideoBillingResolution1080P:
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidMiniMaxH3TariffKey(key string) bool {
+	k := strings.ToLower(strings.TrimSpace(key))
+	if k == MiniMaxH3PerSecond || k == MiniMaxH3PerRequest || isMiniMaxH3ResolutionKey(k) {
+		return true
+	}
+	_, ok := miniMaxH3RequestSeconds(k)
+	return ok
+}
+
+// MiniMaxH3HasResolutionPricing reports whether the group's minimax-h3 tariff
+// configures at least one output resolution tier (480p / 768p / 1080p).
+func MiniMaxH3HasResolutionPricing(prices map[string]map[string]float64) bool {
+	tariff := miniMaxH3TariffFromPrices(prices)
+	for key := range tariff {
+		if isMiniMaxH3ResolutionKey(key) {
+			return true
+		}
+	}
+	return false
+}
+
+func miniMaxH3TariffFromPrices(prices map[string]map[string]float64) map[string]float64 {
+	if len(prices) == 0 {
+		return nil
+	}
+	if tariff, ok := prices[MiniMaxH3PriceFamily]; ok && len(tariff) > 0 {
+		return tariff
+	}
+	matched := make([]string, 0, len(prices))
+	for family, tariff := range prices {
+		if strings.ToLower(strings.TrimSpace(family)) == MiniMaxH3PriceFamily && len(tariff) > 0 {
+			matched = append(matched, family)
+		}
+	}
+	if len(matched) == 0 {
+		return nil
+	}
+	sort.Strings(matched)
+	return prices[matched[0]]
+}
+
+// normalizeMiniMaxH3ResolutionField normalizes H3 resolution labels (480p/768p/1080p;
+// 720p maps to 768p under H3). Intentionally isolated from LookupVideoBillingResolution
+// so other video models keep their exact existing rules.
+func normalizeMiniMaxH3ResolutionField(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case VideoBillingResolution480P:
+		return VideoBillingResolution480P, true
+	case VideoBillingResolution720P, VideoBillingResolution768P:
+		return VideoBillingResolution768P, true
+	case VideoBillingResolution1080P:
+		return VideoBillingResolution1080P, true
+	default:
+		return "", false
+	}
+}
+
+// normalizeMiniMaxH3Size maps WxH size strings (by short side: <=480 -> 480p,
+// <=768 -> 768p, <=1088 && long <=2560 -> 1080p) as well as resolution labels.
+func normalizeMiniMaxH3Size(raw string) (string, bool) {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if trimmed == "" {
+		return "", false
+	}
+	if parts := strings.Split(trimmed, "x"); len(parts) == 2 {
+		wStr, hStr := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+		w, errW := strconv.Atoi(wStr)
+		h, errH := strconv.Atoi(hStr)
+		if errW != nil || errH != nil || w <= 0 || h <= 0 || wStr != strconv.Itoa(w) || hStr != strconv.Itoa(h) {
+			return "", false
+		}
+		shortSide, longSide := w, h
+		if shortSide > longSide {
+			shortSide, longSide = h, w
+		}
+		switch {
+		case shortSide <= 480:
+			return VideoBillingResolution480P, true
+		case shortSide <= 768:
+			return VideoBillingResolution768P, true
+		case shortSide <= 1088 && longSide <= 2560:
+			return VideoBillingResolution1080P, true
+		default:
+			return "", false
+		}
+	}
+	return normalizeMiniMaxH3ResolutionField(trimmed)
+}
+
+// NormalizeMiniMaxH3ResolutionOrDefault normalizes an H3 resolution/size value
+// onto 480p / 768p / 1080p, defaulting to 768p when empty or unrecognized.
+func NormalizeMiniMaxH3ResolutionOrDefault(raw string) string {
+	if tier, ok := normalizeMiniMaxH3Size(raw); ok {
+		return tier
+	}
+	return VideoBillingResolution768P
+}
+
+type miniMaxH3ResolutionCandidate struct {
+	source     string
+	raw        string
+	normalizer func(string) (string, bool)
+}
+
+func resolveMiniMaxH3ResolutionSources(candidates []miniMaxH3ResolutionCandidate, preErr error) (string, error) {
+	resolved := ""
+	resolvedSource := ""
+	resErr := preErr
+	for _, cand := range candidates {
+		val := strings.TrimSpace(cand.raw)
+		if val == "" {
+			continue
+		}
+		tier, ok := cand.normalizer(val)
+		if !ok {
+			if resErr == nil {
+				resErr = fmt.Errorf("unsupported MiniMax-H3 output resolution in %s: %q", cand.source, val)
+			}
+			continue
+		}
+		if resolved == "" {
+			resolved = tier
+			resolvedSource = cand.source
+		} else if resolved != tier && resErr == nil {
+			resErr = fmt.Errorf("conflicting MiniMax-H3 output resolutions: %s=%s conflicts with %s=%s", resolvedSource, resolved, cand.source, tier)
+		}
+	}
+	if resolved == "" {
+		resolved = VideoBillingResolution768P
+	}
+	return resolved, resErr
+}
+
+func parseMiniMaxH3OptionalStringField(val gjson.Result, fieldName string) (string, error) {
+	if !val.Exists() || val.Type == gjson.Null {
+		return "", nil
+	}
+	if val.Type != gjson.String {
+		return "", fmt.Errorf("unsupported MiniMax-H3 output resolution in %s: must be a string", fieldName)
+	}
+	return val.String(), nil
+}
+
+func hasJSONVideoValue(val gjson.Result) bool {
+	if !val.Exists() || val.Type == gjson.Null {
+		return false
+	}
+	switch {
+	case val.Type == gjson.String:
+		return strings.TrimSpace(val.String()) != ""
+	case val.IsArray():
+		for _, item := range val.Array() {
+			if hasJSONVideoValue(item) {
+				return true
+			}
+		}
+		return false
+	case val.IsObject():
+		if strings.TrimSpace(val.Get("url").String()) != "" {
+			return true
+		}
+		if nested := val.Get("video_url"); nested.Exists() {
+			return hasJSONVideoValue(nested)
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func isMiniMaxH3VideoUploadField(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "video" || lower == "video_url" || lower == "reference_video" ||
+		lower == "base_video" || lower == "input_video" || lower == "reference_videos" ||
+		strings.HasPrefix(lower, "reference_videos[") || strings.HasPrefix(lower, "video[") {
+		return true
+	}
+	return false
+}
+
+func isMiniMaxH3ImageUploadField(name string) bool {
+	if isGrokMediaImageUploadField(name) {
+		return true
+	}
+	lower := strings.ToLower(strings.TrimSpace(name))
+	switch lower {
+	case "first_frame_image", "last_frame_image", "image_url", "input_reference[]", "input_references":
+		return true
+	default:
+		return strings.HasPrefix(lower, "input_references[") || strings.HasPrefix(lower, "input_reference[")
+	}
+}
+
+func isVideoFileExtension(fileName string) bool {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(fileName))) {
+	case ".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".mpeg", ".mpg":
+		return true
+	default:
+		return false
+	}
+}
+
+func isImageFileExtension(fileName string) bool {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(fileName))) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif", ".heic", ".heif":
+		return true
+	default:
+		return false
+	}
+}
+
+func collectMiniMaxH3MetadataContent(meta gjson.Result, info *GrokMediaRequestInfo) {
+	if info == nil || !meta.Exists() || !meta.IsObject() {
+		return
+	}
+	for _, item := range meta.Get("content").Array() {
+		itemType := strings.ToLower(strings.TrimSpace(item.Get("type").String()))
+		switch itemType {
+		case "image_url":
+			info.InputImageCount++
+			if u := extractGrokMediaImageURL(item); u != "" {
+				info.InputImageURLs = append(info.InputImageURLs, u)
+			}
+		case "video_url":
+			info.HasInputVideo = true
+		default:
+			if hasJSONVideoValue(item.Get("video_url")) {
+				info.HasInputVideo = true
+			}
+		}
+	}
+}
+
+func collectMiniMaxH3TopLevelMedia(body []byte, info *GrokMediaRequestInfo) {
+	if info == nil {
+		return
+	}
+	for _, field := range []string{
+		"first_frame", "first_frame_image", "last_frame", "last_frame_image",
+		"input_reference", "image", "images", "image_url", "reference_image", "reference_images",
+	} {
+		val := gjson.GetBytes(body, field)
+		if !val.Exists() || val.Type == gjson.Null {
+			continue
+		}
+		if val.IsArray() {
+			for _, item := range val.Array() {
+				if strings.EqualFold(strings.TrimSpace(item.Get("type").String()), "video_url") || hasJSONVideoValue(item.Get("video_url")) {
+					info.HasInputVideo = true
+					continue
+				}
+				if u := extractGrokMediaImageURL(item); u != "" {
+					info.InputImageCount++
+					info.InputImageURLs = append(info.InputImageURLs, u)
+				}
+			}
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(val.Get("type").String()), "video_url") || hasJSONVideoValue(val.Get("video_url")) {
+			info.HasInputVideo = true
+			continue
+		}
+		if u := extractGrokMediaImageURL(val); u != "" {
+			info.InputImageCount++
+			info.InputImageURLs = append(info.InputImageURLs, u)
+		}
+	}
+	for _, field := range []string{"video", "video_url", "reference_video", "base_video", "input_video", "reference_videos"} {
+		if hasJSONVideoValue(gjson.GetBytes(body, field)) {
+			info.HasInputVideo = true
+		}
+	}
+}
+
 // H3 uses the OpenAI Videos protocol (JSON or multipart/form-data), not MiniMax's
 // native video API. Keep the original payload so frame/reference media and future
 // fields survive untouched.
@@ -61,7 +348,7 @@ func ParseMiniMaxH3RequestWithContentType(contentType string, body []byte) (Grok
 	if mediaType, params, err := mime.ParseMediaType(contentType); err == nil && mediaType == "multipart/form-data" {
 		return parseMiniMaxH3MultipartRequest(params["boundary"], body)
 	}
-	info := GrokMediaRequestInfo{N: 1, Resolution: "768p"}
+	info := GrokMediaRequestInfo{N: 1, Resolution: VideoBillingResolution768P}
 	if !validJSON(body) || !gjson.ParseBytes(body).IsObject() {
 		return info, fmt.Errorf("request body must be a JSON object")
 	}
@@ -99,24 +386,44 @@ func ParseMiniMaxH3RequestWithContentType(contentType string, body []byte) (Grok
 		return info, fmt.Errorf("MiniMax-H3 supports one video per request")
 	}
 	info.Model, info.Prompt, info.DurationSeconds = strings.TrimSpace(model.String()), prompt.String(), duration
-	info.Size = gjson.GetBytes(body, "size").String()
-	info.WithAudio = parseVideoWithAudioFlag(body)
-	for _, item := range gjson.GetBytes(body, "metadata.content").Array() {
-		if item.Get("type").String() == "image_url" {
-			info.InputImageURLs = append(info.InputImageURLs, item.Get("image_url.url").String())
-		}
+
+	var resPreErr error
+	sizeRaw, err := parseMiniMaxH3OptionalStringField(gjson.GetBytes(body, "size"), "size")
+	if err != nil && resPreErr == nil {
+		resPreErr = err
 	}
+	metaResRaw, err := parseMiniMaxH3OptionalStringField(gjson.GetBytes(body, "metadata.resolution"), "metadata.resolution")
+	if err != nil && resPreErr == nil {
+		resPreErr = err
+	}
+	resRaw, err := parseMiniMaxH3OptionalStringField(gjson.GetBytes(body, "resolution"), "resolution")
+	if err != nil && resPreErr == nil {
+		resPreErr = err
+	}
+	info.Size = strings.TrimSpace(sizeRaw)
+	info.Resolution, info.ResolutionErr = resolveMiniMaxH3ResolutionSources([]miniMaxH3ResolutionCandidate{
+		{source: "size", raw: sizeRaw, normalizer: normalizeMiniMaxH3Size},
+		{source: "metadata.resolution", raw: metaResRaw, normalizer: normalizeMiniMaxH3ResolutionField},
+		{source: "resolution", raw: resRaw, normalizer: normalizeMiniMaxH3ResolutionField},
+	}, resPreErr)
+
+	info.WithAudio = parseVideoWithAudioFlag(body)
+	collectMiniMaxH3MetadataContent(gjson.GetBytes(body, "metadata"), &info)
+	collectMiniMaxH3TopLevelMedia(body, &info)
 	return info, nil
 }
 
 func parseMiniMaxH3MultipartRequest(boundary string, body []byte) (GrokMediaRequestInfo, error) {
-	info := GrokMediaRequestInfo{N: 1, Resolution: "768p"}
+	info := GrokMediaRequestInfo{N: 1, Resolution: VideoBillingResolution768P}
 	if strings.TrimSpace(boundary) == "" {
 		return info, fmt.Errorf("invalid multipart/form-data boundary")
 	}
 	reader := multipart.NewReader(bytes.NewReader(body), boundary)
-	var modelVal, promptVal, secondsVal, sizeVal, nVal string
-	hasModel, hasPrompt, hasSeconds, hasN := false, false, false, false
+	var modelVal, promptVal, secondsVal, nVal string
+	var sizeVals, resVals []string
+	var metaResRaw string
+	var resPreErr error
+	hasModel, hasPrompt, hasSeconds, hasN, hasMetadata := false, false, false, false, false
 	for {
 		part, err := reader.NextPart()
 		if err == io.EOF {
@@ -125,14 +432,22 @@ func parseMiniMaxH3MultipartRequest(boundary string, body []byte) (GrokMediaRequ
 		if err != nil {
 			return info, fmt.Errorf("invalid multipart/form-data body")
 		}
-		name := part.FormName()
-		if part.FileName() != "" {
+		name := strings.TrimSpace(part.FormName())
+		fileName := strings.TrimSpace(part.FileName())
+		partCT := strings.ToLower(strings.TrimSpace(part.Header.Get("Content-Type")))
+		if fileName != "" {
 			_, _ = io.Copy(io.Discard, part)
 			_ = part.Close()
+			if strings.HasPrefix(partCT, "video/") || isMiniMaxH3VideoUploadField(name) || isVideoFileExtension(fileName) {
+				info.HasInputVideo = true
+			} else if strings.HasPrefix(partCT, "image/") || isMiniMaxH3ImageUploadField(name) || isImageFileExtension(fileName) {
+				info.InputImageCount++
+			}
 			continue
 		}
-		switch name {
-		case "model", "prompt", "seconds", "size", "n":
+		lowerName := strings.ToLower(name)
+		switch {
+		case name == "model" || name == "prompt" || name == "seconds" || name == "size" || name == "resolution" || name == "n":
 			raw, readErr := io.ReadAll(io.LimitReader(part, miniMaxH3MaxMultipartFieldBytes+1))
 			_ = part.Close()
 			if readErr != nil || len(raw) > miniMaxH3MaxMultipartFieldBytes {
@@ -157,12 +472,95 @@ func parseMiniMaxH3MultipartRequest(boundary string, body []byte) (GrokMediaRequ
 				}
 				secondsVal, hasSeconds = val, true
 			case "size":
-				sizeVal = strings.TrimSpace(val)
+				if trimmed := strings.TrimSpace(val); trimmed != "" {
+					sizeVals = append(sizeVals, trimmed)
+				}
+			case "resolution":
+				if trimmed := strings.TrimSpace(val); trimmed != "" {
+					resVals = append(resVals, trimmed)
+				}
 			case "n":
 				if hasN {
 					return info, fmt.Errorf("duplicate n field is not allowed")
 				}
 				nVal, hasN = strings.TrimSpace(val), true
+			}
+		case name == "metadata":
+			if hasMetadata {
+				_, _ = io.Copy(io.Discard, part)
+				_ = part.Close()
+				return info, fmt.Errorf("duplicate metadata field is not allowed")
+			}
+			hasMetadata = true
+			raw, readErr := io.ReadAll(io.LimitReader(part, miniMaxH3MaxMultipartMetadataBytes+1))
+			_ = part.Close()
+			if readErr != nil || len(raw) > miniMaxH3MaxMultipartMetadataBytes {
+				return info, fmt.Errorf("multipart field %q is invalid or too large", name)
+			}
+			trimmed := bytes.TrimSpace(raw)
+			if len(trimmed) > 0 && validJSON(trimmed) {
+				parsed := gjson.ParseBytes(trimmed)
+				if parsed.IsObject() {
+					mr, mrErr := parseMiniMaxH3OptionalStringField(parsed.Get("resolution"), "metadata.resolution")
+					if mrErr != nil && resPreErr == nil {
+						resPreErr = mrErr
+					}
+					metaResRaw = mr
+					collectMiniMaxH3MetadataContent(parsed, &info)
+				}
+			}
+		case lowerName == "generate_audio" || lowerName == "with_audio" || lowerName == "audio" || lowerName == "sound":
+			raw, readErr := io.ReadAll(io.LimitReader(part, miniMaxH3MaxMultipartFieldBytes+1))
+			_ = part.Close()
+			if readErr == nil && len(raw) <= miniMaxH3MaxMultipartFieldBytes {
+				if parseVideoAudioString(string(raw)) {
+					info.WithAudio = true
+				}
+			}
+		case isMiniMaxH3VideoUploadField(lowerName) || strings.HasPrefix(partCT, "video/"):
+			raw, readErr := io.ReadAll(io.LimitReader(part, miniMaxH3MaxMultipartFieldBytes+1))
+			_ = part.Close()
+			if strings.HasPrefix(partCT, "video/") || (readErr == nil && strings.TrimSpace(string(raw)) != "") {
+				info.HasInputVideo = true
+			}
+		case isMiniMaxH3ImageUploadField(lowerName) || strings.HasPrefix(partCT, "image/"):
+			if strings.HasPrefix(partCT, "image/") {
+				_, _ = io.Copy(io.Discard, part)
+				_ = part.Close()
+				info.InputImageCount++
+				continue
+			}
+			raw, readErr := io.ReadAll(io.LimitReader(part, miniMaxH3MaxMultipartMetadataBytes+1))
+			_ = part.Close()
+			if readErr != nil {
+				continue
+			}
+			val := strings.TrimSpace(string(raw))
+			if val == "" {
+				continue
+			}
+			if (strings.HasPrefix(val, "[") || strings.HasPrefix(val, "{") || strings.HasPrefix(val, "\"")) && validJSONStringBytes(val) {
+				parsed := gjson.Parse(val)
+				if parsed.IsArray() {
+					for _, item := range parsed.Array() {
+						if strings.EqualFold(strings.TrimSpace(item.Get("type").String()), "video_url") || hasJSONVideoValue(item.Get("video_url")) {
+							info.HasInputVideo = true
+							continue
+						}
+						if u := extractGrokMediaImageURL(item); u != "" {
+							info.InputImageCount++
+							info.InputImageURLs = append(info.InputImageURLs, u)
+						}
+					}
+				} else if strings.EqualFold(strings.TrimSpace(parsed.Get("type").String()), "video_url") || hasJSONVideoValue(parsed.Get("video_url")) {
+					info.HasInputVideo = true
+				} else if u := extractGrokMediaImageURL(parsed); u != "" {
+					info.InputImageCount++
+					info.InputImageURLs = append(info.InputImageURLs, u)
+				}
+			} else {
+				info.InputImageCount++
+				info.InputImageURLs = append(info.InputImageURLs, val)
 			}
 		default:
 			// Unknown passthrough parts are streamed to io.Discard without buffering;
@@ -191,7 +589,20 @@ func parseMiniMaxH3MultipartRequest(boundary string, body []byte) (GrokMediaRequ
 	if hasN && nVal != "1" {
 		return info, fmt.Errorf("MiniMax-H3 supports one video per request")
 	}
-	info.Model, info.Prompt, info.DurationSeconds, info.Size = modelVal, promptVal, duration, sizeVal
+
+	candidates := make([]miniMaxH3ResolutionCandidate, 0, len(sizeVals)+len(resVals)+1)
+	for _, sv := range sizeVals {
+		candidates = append(candidates, miniMaxH3ResolutionCandidate{source: "size", raw: sv, normalizer: normalizeMiniMaxH3Size})
+	}
+	candidates = append(candidates, miniMaxH3ResolutionCandidate{source: "metadata.resolution", raw: metaResRaw, normalizer: normalizeMiniMaxH3ResolutionField})
+	for _, rv := range resVals {
+		candidates = append(candidates, miniMaxH3ResolutionCandidate{source: "resolution", raw: rv, normalizer: normalizeMiniMaxH3ResolutionField})
+	}
+	info.Model, info.Prompt, info.DurationSeconds = modelVal, promptVal, duration
+	if len(sizeVals) > 0 {
+		info.Size = sizeVals[0]
+	}
+	info.Resolution, info.ResolutionErr = resolveMiniMaxH3ResolutionSources(candidates, resPreErr)
 	return info, nil
 }
 
@@ -245,9 +656,11 @@ func rewriteMiniMaxH3MultipartModel(contentType string, body []byte, newModel st
 	return out.Bytes(), writer.FormDataContentType(), nil
 }
 
-// Reuse the group's versioned media JSONB: one per_second tariff, a flat
-// per_request tariff (any duration up to 30s), or a fixed request_<seconds>s
-// tariff. No currency conversion or resolution fallback.
+// Reuse the group's versioned media JSONB with precedence:
+//  1. request_<seconds>s / per_request (highest)
+//  2. output resolution per-second key (480p / 768p / 1080p)
+//  3. per_second fallback
+//  4. reject before upstream (never silently bill $0; explicit 0 is free).
 func miniMaxH3RequestSeconds(key string) (int, bool) {
 	if !strings.HasPrefix(key, "request_") || !strings.HasSuffix(key, "s") {
 		return 0, false
@@ -256,36 +669,109 @@ func miniMaxH3RequestSeconds(key string) (int, bool) {
 	return n, err == nil && n >= 1 && n <= MiniMaxH3VideoBillingMaxDurationSeconds && key == fmt.Sprintf("request_%ds", n)
 }
 
-func QuoteMiniMaxH3Video(prices map[string]map[string]float64, seconds int) (float64, error) {
+func isValidMiniMaxH3Price(price float64) bool {
+	return !math.IsNaN(price) && !math.IsInf(price, 0) && price >= 0
+}
+
+// QuoteMiniMaxH3VideoForRequest validates resolution conflicts/unknowns when the
+// group configures resolution-tiered pricing, then quotes the base video cost.
+func QuoteMiniMaxH3VideoForRequest(prices map[string]map[string]float64, info GrokMediaRequestInfo) (float64, error) {
+	if MiniMaxH3HasResolutionPricing(prices) && info.ResolutionErr != nil {
+		return 0, info.ResolutionErr
+	}
+	return QuoteMiniMaxH3Video(prices, info.DurationSeconds, info.Resolution)
+}
+
+func QuoteMiniMaxH3Video(prices map[string]map[string]float64, seconds int, resolution string) (float64, error) {
 	if seconds < 0 || seconds > MiniMaxH3VideoBillingMaxDurationSeconds {
 		return 0, fmt.Errorf("seconds must be between 1 and %d", MiniMaxH3VideoBillingMaxDurationSeconds)
 	}
-	tariff := prices[MiniMaxH3PriceFamily]
-	if len(tariff) != 1 {
+	rawTariff := miniMaxH3TariffFromPrices(prices)
+	if len(rawTariff) == 0 {
 		return 0, fmt.Errorf("MiniMax-H3 video is disabled or its group price is not configured")
 	}
-	for key, price := range tariff {
-		if price < 0 || math.IsNaN(price) || math.IsInf(price, 0) {
-			break
+
+	// Build deterministic normalized view (sorted keys) while rejecting any invalid
+	// non-finite or negative price on matched entries.
+	rawKeys := make([]string, 0, len(rawTariff))
+	for k := range rawTariff {
+		rawKeys = append(rawKeys, k)
+	}
+	sort.Strings(rawKeys)
+
+	tariff := make(map[string]float64, len(rawTariff))
+	var fixedDurations []int
+	hasResolutionTier := false
+	for _, rawKey := range rawKeys {
+		normKey := strings.ToLower(strings.TrimSpace(rawKey))
+		if !isValidMiniMaxH3TariffKey(normKey) {
+			continue
 		}
-		if key == MiniMaxH3PerRequest {
+		price := rawTariff[rawKey]
+		if !isValidMiniMaxH3Price(price) {
+			return 0, fmt.Errorf("invalid MiniMax-H3 group video price for %q", rawKey)
+		}
+		tariff[normKey] = price
+		if dur, ok := miniMaxH3RequestSeconds(normKey); ok {
+			fixedDurations = append(fixedDurations, dur)
+		}
+		if isMiniMaxH3ResolutionKey(normKey) {
+			hasResolutionTier = true
+		}
+	}
+	if len(tariff) == 0 {
+		return 0, fmt.Errorf("invalid MiniMax-H3 group video price")
+	}
+
+	// 1. Exact fixed-duration request_<seconds>s, then flat per_request.
+	if seconds >= 1 {
+		if price, ok := tariff[fmt.Sprintf("request_%ds", seconds)]; ok {
 			return price, nil
 		}
-		if key == MiniMaxH3PerSecond {
-			if seconds < 1 {
-				return 0, fmt.Errorf("seconds must be between 1 and %d for per-second video pricing", MiniMaxH3VideoBillingMaxDurationSeconds)
-			}
-			total := price * float64(seconds)
-			if !math.IsInf(total, 0) {
-				return total, nil
-			}
+	}
+	if price, ok := tariff[MiniMaxH3PerRequest]; ok {
+		return price, nil
+	}
+
+	// 2. Output resolution per-second tier (480p / 768p / 1080p; default 768p).
+	normRes := NormalizeMiniMaxH3ResolutionOrDefault(resolution)
+	if price, ok := tariff[normRes]; ok {
+		if seconds < 1 {
+			return 0, fmt.Errorf("seconds must be between 1 and %d for per-second video pricing", MiniMaxH3VideoBillingMaxDurationSeconds)
 		}
-		if duration, ok := miniMaxH3RequestSeconds(key); ok {
-			if seconds != duration {
-				return 0, fmt.Errorf("this group's per-request video price requires seconds=\"%d\"", duration)
-			}
-			return price, nil
+		total := decimal.NewFromFloat(price).Mul(decimal.NewFromInt(int64(seconds))).InexactFloat64()
+		if math.IsNaN(total) || math.IsInf(total, 0) {
+			return 0, fmt.Errorf("invalid MiniMax-H3 group video price")
 		}
+		return total, nil
+	}
+
+	// 3. Generic per_second fallback.
+	if price, ok := tariff[MiniMaxH3PerSecond]; ok {
+		if seconds < 1 {
+			return 0, fmt.Errorf("seconds must be between 1 and %d for per-second video pricing", MiniMaxH3VideoBillingMaxDurationSeconds)
+		}
+		total := decimal.NewFromFloat(price).Mul(decimal.NewFromInt(int64(seconds))).InexactFloat64()
+		if math.IsNaN(total) || math.IsInf(total, 0) {
+			return 0, fmt.Errorf("invalid MiniMax-H3 group video price")
+		}
+		return total, nil
+	}
+
+	// 4. Unmatched -> explicit rejection before upstream.
+	if len(fixedDurations) > 0 && !hasResolutionTier {
+		sort.Ints(fixedDurations)
+		if len(fixedDurations) == 1 {
+			return 0, fmt.Errorf("this group's per-request video price requires seconds=\"%d\"", fixedDurations[0])
+		}
+		allowed := make([]string, 0, len(fixedDurations))
+		for _, d := range fixedDurations {
+			allowed = append(allowed, fmt.Sprintf("\"%d\"", d))
+		}
+		return 0, fmt.Errorf("this group's per-request video price requires seconds in [%s]", strings.Join(allowed, ", "))
+	}
+	if hasResolutionTier {
+		return 0, fmt.Errorf("MiniMax-H3 group video price is not configured for resolution %q", normRes)
 	}
 	return 0, fmt.Errorf("invalid MiniMax-H3 group video price")
 }
@@ -473,6 +959,9 @@ func (s *OpenAIGatewayService) ForwardMiniMaxH3WithContentType(ctx context.Conte
 			if (metaURL.Type == gjson.String && validMiniMaxH3OutputURL(metaURL.String())) ||
 				(!metaURL.Exists() && gjson.GetBytes(responseBody, "object").String() == "video") {
 				result.VideoCount = 1
+				// Extract top-level usage.input_seconds for reference-video billing
+				// (#1505) without stripping it from the client response.
+				result.VideoInputSeconds = parseVideoUsageInputSeconds(responseBody)
 			}
 		}
 		if metaURL.Type == gjson.String && metaURL.String() != "" {

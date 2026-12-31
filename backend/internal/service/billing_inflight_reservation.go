@@ -477,11 +477,13 @@ type InflightEstimateRequest struct {
 	Units int
 	// SearchCalls 叠加的搜索次数（按分组 search_price_per_1k 计）。
 	SearchCalls int
-	// 视频：提供方、分辨率、时长（秒）与音频开关。
+	// 视频：提供方、分辨率、时长（秒）、音频开关与输入媒体附加费信息。
 	VideoProvider        string
 	VideoResolution      string
 	VideoDurationSeconds int
 	VideoWithAudio       bool
+	VideoInputImageCount int
+	VideoHasInputVideo   bool
 	// 音频：模式（tts/stt/realtime）与计量单位（百万字符/小时/分钟）。
 	AudioMode  string
 	AudioUnits float64
@@ -854,9 +856,12 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 					Group:                apiKey.Group,
 					RequestCount:         units,
 					UsageUnits:           float64(units * dur),
-					SizeTier:             NormalizeVideoBillingResolutionForModel(model, req.VideoResolution),
+					SizeTier:             NormalizeVideoBillingResolutionForProvider(req.VideoProvider, model, req.VideoResolution),
+					VideoProvider:        req.VideoProvider,
 					VideoDurationSeconds: dur,
 					VideoWithAudio:       req.VideoWithAudio,
+					VideoInputImageCount: req.VideoInputImageCount,
+					VideoHasInputVideo:   req.VideoHasInputVideo,
 					RateMultiplier:       videoRate,
 					Resolver:             d.resolver,
 					Resolved:             resolved,
@@ -865,6 +870,42 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 				}
 			} else {
 				cost = maxPerRequestPrice(resolved) * float64(units) * videoRate
+			}
+		}
+		if req.VideoProvider == VideoProviderMiniMaxH3 && apiKey != nil && apiKey.Group != nil {
+			if quote, qErr := QuoteMiniMaxH3Video(apiKey.Group.VideoModelPrices, req.VideoDurationSeconds, req.VideoResolution); qErr == nil && quote >= 0 {
+				mmTotal := quote
+				addonResolved := resolved
+				if (addonResolved == nil || addonResolved.Mode != BillingModeVideo || addonResolved.channelPricing == nil || addonResolved.channelPricing.VideoPricing == nil) &&
+					d.resolver != nil && !strings.EqualFold(strings.TrimSpace(model), MiniMaxH3PriceFamily) {
+					cand := d.resolver.Resolve(ctx, PricingInput{
+						Model:   MiniMaxH3PriceFamily,
+						GroupID: apiKey.GroupID,
+						Group:   apiKey.Group,
+					})
+					if cand != nil && (cand.Source == PricingSourceGroup || cand.Source == PricingSourceChannel) &&
+						cand.Mode == BillingModeVideo && cand.channelPricing != nil && cand.channelPricing.VideoPricing != nil {
+						addonResolved = cand
+					}
+				}
+				if addonResolved != nil && addonResolved.Mode == BillingModeVideo && addonResolved.channelPricing != nil && addonResolved.channelPricing.VideoPricing != nil {
+					vp := addonResolved.channelPricing.VideoPricing
+					tm := resolvedChannelTimeMultiplier(addonResolved, time.Now())
+					if tm <= 0 {
+						tm = 1
+					}
+					inputVideoEst := 0.0
+					if req.VideoHasInputVideo && vp.InputVideoReserveSeconds != nil && *vp.InputVideoReserveSeconds > 0 {
+						if unitPrice, configured, matched := LookupInputVideoUnitPrice(vp, VideoProviderMiniMaxH3, model, req.VideoResolution); configured && matched && unitPrice > 0 {
+							inputVideoEst = unitPrice * float64(*vp.InputVideoReserveSeconds)
+						}
+					}
+					imgEst := CalculateVideoInputImageSurcharge(vp, req.VideoInputImageCount).InexactFloat64()
+					mmTotal = (mmTotal+inputVideoEst)*tm + imgEst
+				}
+				if mmActual := mmTotal * videoRate; mmActual > cost {
+					cost = mmActual
+				}
 			}
 		}
 		// Token-billed Seedance requests use conservative completion-token reserve

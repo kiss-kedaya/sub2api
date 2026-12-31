@@ -41,6 +41,10 @@ export interface VideoPricingFormEntry {
   audio_price: number | string | null
   audio_multiplier: number | string | null
   duration_tiers: VideoDurationTierFormEntry[]
+  input_image_free_count?: number | string | null
+  input_image_price?: number | string | null
+  input_video_prices?: Record<string, number> | null
+  input_video_reserve_seconds?: number | string | null
 }
 
 export interface PricingFormEntry {
@@ -100,7 +104,7 @@ export function createDefaultVideoPricingForm(): VideoPricingFormEntry {
 
 export function apiVideoPricingToForm(value: ChannelVideoPricing | null | undefined): VideoPricingFormEntry {
   if (!value) return createDefaultVideoPricingForm()
-  return {
+  const form: VideoPricingFormEntry = {
     unit: value.unit === 'per_request' ? 'per_request' : 'per_second',
     audio_price: value.audio_price ?? null,
     audio_multiplier: value.audio_multiplier ?? null,
@@ -112,6 +116,19 @@ export function apiVideoPricingToForm(value: ChannelVideoPricing | null | undefi
       unit: tier.unit === 'per_request' || tier.unit === 'per_second' ? tier.unit : '',
     })),
   }
+  if (value.input_image_free_count != null) {
+    form.input_image_free_count = value.input_image_free_count
+  }
+  if (value.input_image_price != null) {
+    form.input_image_price = value.input_image_price
+  }
+  if (value.input_video_prices && Object.keys(value.input_video_prices).length > 0) {
+    form.input_video_prices = { ...value.input_video_prices }
+  }
+  if (value.input_video_reserve_seconds != null) {
+    form.input_video_reserve_seconds = value.input_video_reserve_seconds
+  }
+  return form
 }
 
 export function formVideoPricingToAPI(
@@ -130,16 +147,52 @@ export function formVideoPricingToAPI(
       price: Number(tier.price),
       unit: (tier.unit || '') as ChannelVideoUnit | '',
     }))
+  const inputImageFreeCountRaw = toNullableNumber(value.input_image_free_count)
+  const inputImageFreeCount = inputImageFreeCountRaw !== null ? Math.round(inputImageFreeCountRaw) : null
+  const inputImagePrice = toNullableNumber(value.input_image_price)
+  const inputVideoReserveSecondsRaw = toNullableNumber(value.input_video_reserve_seconds)
+  const inputVideoReserveSeconds = inputVideoReserveSecondsRaw !== null ? Math.round(inputVideoReserveSecondsRaw) : null
+  const inputVideoPrices: Record<string, number> = {}
+  for (const [k, raw] of Object.entries(value.input_video_prices ?? {})) {
+    const key = k.trim().toLowerCase()
+    const num = toNullableNumber(raw)
+    if (key && num !== null) {
+      inputVideoPrices[key] = num
+    }
+  }
+  const hasInputVideoPrices = Object.keys(inputVideoPrices).length > 0
   const hasCustomUnit = value.unit === 'per_request'
-  if (!hasCustomUnit && audioPrice === null && audioMultiplier === null && durationTiers.length === 0) {
+  if (
+    !hasCustomUnit &&
+    audioPrice === null &&
+    audioMultiplier === null &&
+    durationTiers.length === 0 &&
+    inputImageFreeCount === null &&
+    inputImagePrice === null &&
+    !hasInputVideoPrices &&
+    inputVideoReserveSeconds === null
+  ) {
     return null
   }
-  return {
+  const apiValue: ChannelVideoPricing = {
     unit: value.unit || 'per_second',
     audio_price: audioPrice,
     audio_multiplier: audioMultiplier,
     duration_tiers: durationTiers,
   }
+  if (inputImageFreeCount !== null) {
+    apiValue.input_image_free_count = inputImageFreeCount
+  }
+  if (inputImagePrice !== null) {
+    apiValue.input_image_price = inputImagePrice
+  }
+  if (hasInputVideoPrices) {
+    apiValue.input_video_prices = inputVideoPrices
+  }
+  if (inputVideoReserveSeconds !== null) {
+    apiValue.input_video_reserve_seconds = inputVideoReserveSeconds
+  }
+  return apiValue
 }
 
 export function validateVideoPricing(

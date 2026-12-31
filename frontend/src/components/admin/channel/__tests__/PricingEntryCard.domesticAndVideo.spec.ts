@@ -2,7 +2,13 @@ import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { defineComponent, h } from 'vue'
 import PricingEntryCard from '../PricingEntryCard.vue'
-import { createDefaultTimePricingForm, createDefaultVideoPricingForm, type PricingFormEntry } from '../types'
+import {
+  apiVideoPricingToForm,
+  createDefaultTimePricingForm,
+  createDefaultVideoPricingForm,
+  formVideoPricingToAPI,
+  type PricingFormEntry,
+} from '../types'
 
 vi.mock('vue-i18n', async (importOriginal) => {
   const actual = await importOriginal<typeof import('vue-i18n')>()
@@ -344,5 +350,46 @@ describe('PricingEntryCard domestic CNY & video pricing', () => {
     await tierWrapper.find('[data-testid="add-deepseek-model"]').trigger('click')
     await Promise.resolve()
     expect(tierFetchMock).not.toHaveBeenCalled()
+  })
+
+  it('preserves input_image_* (#1503) and input_video_* (#1505) fields across apiVideoPricingToForm and formVideoPricingToAPI round-trips', () => {
+    const apiPricing = {
+      unit: 'per_second' as const,
+      audio_price: null,
+      audio_multiplier: null,
+      duration_tiers: [],
+      input_image_free_count: 1,
+      input_image_price: 0.05,
+      input_video_prices: { '480p': 0.02, '768p': 0.04, '1080p': 0.08 },
+      input_video_reserve_seconds: 10,
+    }
+
+    const form = apiVideoPricingToForm(apiPricing)
+    expect(form.input_image_free_count).toBe(1)
+    expect(form.input_image_price).toBe(0.05)
+    expect(form.input_video_prices).toEqual({ '480p': 0.02, '768p': 0.04, '1080p': 0.08 })
+    expect(form.input_video_reserve_seconds).toBe(10)
+
+    // Editing unrelated fields and serializing back must NOT collapse to null or drop the fields.
+    const serialized = formVideoPricingToAPI('video', form)
+    expect(serialized).toEqual(apiPricing)
+
+    // Explicit 0 values are preserved too (free count 0, explicit free price 0).
+    const zeroOnly = apiVideoPricingToForm({
+      input_image_free_count: 0,
+      input_image_price: 0,
+      input_video_prices: { '768p': 0 },
+      input_video_reserve_seconds: 0,
+    })
+    expect(formVideoPricingToAPI('video', zeroOnly)).toEqual({
+      unit: 'per_second',
+      audio_price: null,
+      audio_multiplier: null,
+      duration_tiers: [],
+      input_image_free_count: 0,
+      input_image_price: 0,
+      input_video_prices: { '768p': 0 },
+      input_video_reserve_seconds: 0,
+    })
   })
 })

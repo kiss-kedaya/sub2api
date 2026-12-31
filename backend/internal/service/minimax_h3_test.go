@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -275,44 +276,60 @@ func TestMiniMaxH3TariffsAndBillingSnapshot(t *testing.T) {
 	perRequest30 := map[string]map[string]float64{MiniMaxH3PriceFamily: {"request_30s": 0.5}}
 	flatPerRequest := map[string]map[string]float64{MiniMaxH3PriceFamily: {MiniMaxH3PerRequest: 0.5}}
 
-	base, err := QuoteMiniMaxH3Video(perSecond, 5)
+	base, err := QuoteMiniMaxH3Video(perSecond, 5, "768p")
 	require.NoError(t, err)
 	require.InDelta(t, 0.1, base, 1e-9)
 
-	base30, err := QuoteMiniMaxH3Video(perSecond, 30)
+	base30, err := QuoteMiniMaxH3Video(perSecond, 30, "768p")
 	require.NoError(t, err)
 	require.InDelta(t, 0.6, base30, 1e-9)
 
-	_, err = QuoteMiniMaxH3Video(perSecond, 0)
+	_, err = QuoteMiniMaxH3Video(perSecond, 0, "768p")
 	require.Error(t, err, "per_second requires explicit seconds")
 
-	base, err = QuoteMiniMaxH3Video(perRequest, 5)
+	base, err = QuoteMiniMaxH3Video(perRequest, 5, "768p")
 	require.NoError(t, err)
 	require.InDelta(t, 0.08, base, 1e-9)
-	_, err = QuoteMiniMaxH3Video(perRequest, 15)
+	_, err = QuoteMiniMaxH3Video(perRequest, 15, "768p")
 	require.ErrorContains(t, err, `seconds="5"`)
 
-	base, err = QuoteMiniMaxH3Video(perRequest30, 30)
+	base, err = QuoteMiniMaxH3Video(perRequest30, 30, "768p")
 	require.NoError(t, err)
 	require.InDelta(t, 0.5, base, 1e-9)
 
 	for _, sec := range []int{0, 4, 8, 15, 20, 30} {
-		flat, flatErr := QuoteMiniMaxH3Video(flatPerRequest, sec)
+		flat, flatErr := QuoteMiniMaxH3Video(flatPerRequest, sec, "768p")
 		require.NoError(t, flatErr)
 		require.InDelta(t, 0.5, flat, 1e-9)
 	}
-	_, err = QuoteMiniMaxH3Video(flatPerRequest, 31)
+	_, err = QuoteMiniMaxH3Video(flatPerRequest, 31, "768p")
 	require.Error(t, err)
+
+	// Multi-key precedence (#1507): request_<n>s / per_request > resolution > per_second.
+	mixed := map[string]map[string]float64{MiniMaxH3PriceFamily: {
+		"request_5s":       0.3,
+		"480p":             0.01,
+		"768p":             0.02,
+		MiniMaxH3PerSecond: 0.1,
+	}}
+	q, err := QuoteMiniMaxH3Video(mixed, 5, "768p")
+	require.NoError(t, err)
+	require.InDelta(t, 0.3, q, 1e-9, "request_5s takes highest precedence")
+	q, err = QuoteMiniMaxH3Video(mixed, 10, "768p")
+	require.NoError(t, err)
+	require.InDelta(t, 0.2, q, 1e-9, "resolution tier takes precedence over per_second")
+	q, err = QuoteMiniMaxH3Video(mixed, 10, "1080p")
+	require.NoError(t, err)
+	require.InDelta(t, 1.0, q, 1e-9, "unmatched resolution falls back to per_second")
 
 	for _, tariff := range []map[string]map[string]float64{
 		nil,
-		{MiniMaxH3PriceFamily: {"480p": 0.1}},
+		{MiniMaxH3PriceFamily: {"480p": 0.1}}, // 768p requested without 768p or per_second
 		{MiniMaxH3PriceFamily: {MiniMaxH3PerSecond: -1}},
 		{MiniMaxH3PriceFamily: {MiniMaxH3PerSecond: math.Inf(1)}},
-		{MiniMaxH3PriceFamily: {MiniMaxH3PerSecond: 0.1, "request_5s": 0.3}},
-		{MiniMaxH3PriceFamily: {MiniMaxH3PerRequest: 0.5, "request_30s": 0.5}},
+		{MiniMaxH3PriceFamily: {"unknown_tier": 0.1}},
 	} {
-		_, err := QuoteMiniMaxH3Video(tariff, 5)
+		_, err := QuoteMiniMaxH3Video(tariff, 5, "768p")
 		require.Error(t, err)
 	}
 	require.Equal(t, perRequest, NormalizeVideoModelPrices(perRequest))
@@ -322,7 +339,7 @@ func TestMiniMaxH3TariffsAndBillingSnapshot(t *testing.T) {
 	svc := &OpenAIGatewayService{}
 	base = 0.08
 	result := &OpenAIForwardResult{VideoCount: 1, MiniMaxH3BaseCost: &base, VideoDurationSeconds: 5}
-	cost := svc.calculateOpenAIVideoCost(context.Background(), "mapped-name", &APIKey{}, result, 0.1)
+	cost := svc.calculateOpenAIVideoCostAt(context.Background(), "mapped-name", &APIKey{}, result, 0.1, time.Time{})
 	require.InDelta(t, 0.008, cost.ActualCost, 1e-9)
 	require.Equal(t, 30, NormalizeVideoBillingDurationSecondsForProvider(VideoProviderMiniMaxH3, 30))
 	require.Equal(t, 30, NormalizeVideoBillingDurationSecondsForProvider(VideoProviderMiniMaxH3, 45))

@@ -71,11 +71,23 @@ func ParseSeedanceRequest(body []byte) (GrokMediaRequestInfo, error) {
 	}
 	var texts []string
 	for _, item := range content.Array() {
-		switch item.Get("type").String() {
+		switch strings.ToLower(strings.TrimSpace(item.Get("type").String())) {
 		case "text":
 			texts = append(texts, item.Get("text").String())
 		case "image_url":
+			info.InputImageCount++
 			info.InputImageURLs = append(info.InputImageURLs, item.Get("image_url.url").String())
+		case "video_url":
+			info.HasInputVideo = true
+		default:
+			if hasJSONVideoValue(item.Get("video_url")) {
+				info.HasInputVideo = true
+			}
+		}
+	}
+	for _, field := range []string{"video", "video_url", "reference_video", "base_video", "input_video"} {
+		if hasJSONVideoValue(gjson.GetBytes(body, field)) {
+			info.HasInputVideo = true
 		}
 	}
 	info.Prompt = strings.Join(texts, "\n")

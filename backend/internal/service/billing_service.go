@@ -1989,11 +1989,15 @@ type CostInput struct {
 	GroupID                   *int64 // 用于渠道定价查找
 	Group                     *Group
 	Tokens                    UsageTokens
-	RequestCount              int     // 按次计费时使用
-	UsageUnits                float64 // 音频等连续计量单位（分钟/小时/百万字符）
-	SizeTier                  string  // 按次/图片/视频模式的层级标签（"1K","2K","4K","720p","1080p" 等）
-	VideoDurationSeconds      int     // 视频生成时长（秒），用于渠道视频按时长/按秒计费
-	VideoWithAudio            bool    // 视频是否开启音频生成（用于渠道视频音频加价/倍率）
+	RequestCount              int      // 按次计费时使用
+	UsageUnits                float64  // 音频等连续计量单位（分钟/小时/百万字符）
+	SizeTier                  string   // 按次/图片/视频模式的层级标签（"1K","2K","4K","720p","1080p" 等）
+	VideoProvider             string   // 视频提供方（"minimax-h3" / "seedance" / ""），用于分辨率归一化口径
+	VideoDurationSeconds      int      // 视频生成时长（秒），用于渠道视频按时长/按秒计费
+	VideoWithAudio            bool     // 视频是否开启音频生成（用于渠道视频音频加价/倍率）
+	VideoInputImageCount      int      // 视频任务输入图片数（含首尾帧/参考图，#1503）
+	VideoHasInputVideo        bool     // 视频任务是否含输入参考视频（#1505）
+	VideoInputSeconds         *float64 // 上游实际参考视频计费秒数；nil 时回退 input_video_reserve_seconds（#1505）
 	RateMultiplier            float64
 	PricingAt                 time.Time             // 渠道分时定价使用的计费时刻
 	ServiceTier               string                // "priority","flex","" 等
@@ -2861,7 +2865,7 @@ func (s *BillingService) CalculateVideoCostForProvider(provider string, model st
 	if videoCount <= 0 {
 		return &CostBreakdown{}
 	}
-	resolution = NormalizeVideoBillingResolutionForModel(model, resolution)
+	resolution = NormalizeVideoBillingResolutionForProvider(provider, model, resolution)
 	durationSeconds = NormalizeVideoBillingDurationSecondsForProvider(provider, durationSeconds)
 
 	perSecondPrice := s.getVideoUnitPrice(model, resolution, groupConfig)

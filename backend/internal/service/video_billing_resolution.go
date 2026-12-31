@@ -5,6 +5,7 @@ import "strings"
 const (
 	VideoBillingResolution480P  = "480p"
 	VideoBillingResolution720P  = "720p"
+	VideoBillingResolution768P  = "768p"
 	VideoBillingResolution1080P = "1080p"
 )
 
@@ -91,13 +92,26 @@ func NormalizeVideoBillingResolutionOrDefault(resolution string) string {
 // domestic duration_tiers and per-model resolution tables match accurately.
 func NormalizeVideoBillingResolutionForModel(model, resolution string) string {
 	family := strings.ToLower(strings.TrimSpace(model))
+	if strings.HasPrefix(family, MiniMaxH3PriceFamily) {
+		return NormalizeMiniMaxH3ResolutionOrDefault(resolution)
+	}
 	if isDomesticVideoPriceFamily(family) {
 		switch strings.ToLower(strings.TrimSpace(resolution)) {
 		case "540", "540p":
 			return "540p"
 		case "768", "768p":
-			return "768p"
+			return VideoBillingResolution768P
 		}
 	}
 	return NormalizeVideoBillingResolutionOrDefault(resolution)
+}
+
+// NormalizeVideoBillingResolutionForProvider normalizes runtime video resolutions with
+// provider awareness. MiniMax-H3 models can use arbitrary custom alias names (e.g.
+// "video-alias"), so provider detection prevents collapsing H3's 768p tier into 480p.
+func NormalizeVideoBillingResolutionForProvider(provider, model, resolution string) string {
+	if provider == VideoProviderMiniMaxH3 {
+		return NormalizeMiniMaxH3ResolutionOrDefault(resolution)
+	}
+	return NormalizeVideoBillingResolutionForModel(model, resolution)
 }

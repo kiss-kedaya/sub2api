@@ -34,4 +34,33 @@ describe('MiniMax-H3 pricing', () => {
     expect(settings.price).toBe(null)
     expect(writeMiniMaxH3Price({}, { ...settings, enabled: true })['minimax-h3']).toEqual({ per_second: null })
   })
+
+  it('preserves API-configured resolution tiers (480p/768p/1080p) when editing or toggling H3 pricing (#1507)', () => {
+    const prices = {
+      'grok-imagine-video': { '720p': 0.2 },
+      'minimax-h3': { '480p': 0.01, '768p': 0.02, '1080p': 0.05, per_second: 0.03 }
+    }
+    const settings = readMiniMaxH3Price(prices)
+    expect(settings).toMatchObject({ enabled: true, mode: 'per_second', price: 0.03 })
+
+    // Updating scalar fallback keeps all resolution tiers intact.
+    expect(writeMiniMaxH3Price(prices, { ...settings, price: 0.04 })).toEqual({
+      'grok-imagine-video': { '720p': 0.2 },
+      'minimax-h3': { '480p': 0.01, '768p': 0.02, '1080p': 0.05, per_second: 0.04 }
+    })
+
+    // Disabling scalar toggle keeps resolution tiers instead of deleting them.
+    expect(writeMiniMaxH3Price(prices, { ...settings, enabled: false })).toEqual({
+      'grok-imagine-video': { '720p': 0.2 },
+      'minimax-h3': { '480p': 0.01, '768p': 0.02, '1080p': 0.05 }
+    })
+
+    // Resolution-only tariff survives enabling and setting a fallback tariff.
+    const resOnly = { 'minimax-h3': { '480p': 0.01, '768p': 0.02, '1080p': 0.05 } }
+    const resSettings = readMiniMaxH3Price(resOnly)
+    expect(resSettings.enabled).toBe(false)
+    expect(writeMiniMaxH3Price(resOnly, { ...resSettings, enabled: true, mode: 'per_second', price: 0.025 })).toEqual({
+      'minimax-h3': { '480p': 0.01, '768p': 0.02, '1080p': 0.05, per_second: 0.025 }
+    })
+  })
 })

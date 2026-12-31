@@ -1432,6 +1432,7 @@ func validatePricingBillingMode(pricing []ChannelModelPricing) error {
 func checkBillingModeRequirements(p ChannelModelPricing) error {
 	if p.BillingMode == BillingModePerRequest || p.BillingMode == BillingModeImage || p.BillingMode == BillingModeVideo {
 		hasCatchAllVideoTier := false
+		hasInputMediaVideoPricing := false
 		if p.BillingMode == BillingModeVideo && p.VideoPricing != nil {
 			for _, tier := range p.VideoPricing.DurationTiers {
 				if strings.TrimSpace(tier.Resolution) == "" && tier.DurationSeconds == 0 && tier.WithAudio == nil {
@@ -1439,8 +1440,11 @@ func checkBillingModeRequirements(p ChannelModelPricing) error {
 					break
 				}
 			}
+			if p.VideoPricing.InputImagePrice != nil || len(p.VideoPricing.InputVideoPrices) > 0 {
+				hasInputMediaVideoPricing = true
+			}
 		}
-		if p.PerRequestPrice == nil && len(p.Intervals) == 0 && !hasCatchAllVideoTier {
+		if p.PerRequestPrice == nil && len(p.Intervals) == 0 && !hasCatchAllVideoTier && !hasInputMediaVideoPricing {
 			return infraerrors.BadRequest(
 				"BILLING_MODE_MISSING_PRICE",
 				"per-request price or intervals required for per_request/image/video billing mode",

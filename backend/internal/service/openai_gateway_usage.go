@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/shopspring/decimal"
 	"go.uber.org/zap"
 )
 
@@ -760,7 +761,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	isVideoUsage := isGrokVideoUsageResult(result, billingModels)
 	if isVideoUsage {
 		usageLog.VideoCount = result.VideoCount
-		usageLog.VideoResolution = optionalTrimmedStringPtr(NormalizeVideoBillingResolutionForModel(firstNonEmptyString(result.BillingModel, result.Model), result.VideoResolution))
+		usageLog.VideoResolution = optionalTrimmedStringPtr(NormalizeVideoBillingResolutionForProvider(result.VideoProvider, firstNonEmptyString(result.BillingModel, result.Model), result.VideoResolution))
 		videoDurationSeconds := NormalizeVideoBillingDurationSecondsForProvider(result.VideoProvider, result.VideoDurationSeconds)
 		usageLog.VideoDurationSeconds = &videoDurationSeconds
 	}
@@ -892,18 +893,40 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		tokenBaseTotalCost = math.Max(cost.TotalCost-toolSurchargeTotal, 0)
 	}
 	if !nonBillableUpstreamError && (effGroupID > 0 || toolSurchargeTotal > 0) {
-		toolReqCount := result.WebSearchCalls + result.SearchCount + result.FetchCount
-		effectiveModel := strings.TrimSpace(result.UpstreamModel)
-		if effectiveModel == "" {
-			effectiveModel = strings.TrimSpace(result.Model)
+		if result.videoDirectComponentCost != nil {
+			// Independent video add-on intents (#1503/#1505) must not re-trigger
+			// fixed per-request AccountStatsPricingRules (which would multiply them
+			// across base + image + input-video intents). Preserve ApplyPricingToAccountStats
+			// parity when no custom rule overrides the group/account.
+			if s.channelService != nil && effGroupID > 0 && cost != nil {
+				if ch, chErr := s.channelService.GetChannelForGroup(ctx, effGroupID); chErr == nil && ch != nil && ch.ApplyPricingToAccountStats {
+					hasRule := false
+					for _, rule := range ch.AccountStatsPricingRules {
+						if matchAccountStatsRule(&rule, account.ID, effGroupID) {
+							hasRule = true
+							break
+						}
+					}
+					if !hasRule {
+						v := cost.TotalCost
+						usageLog.AccountStatsCost = &v
+					}
+				}
+			}
+		} else {
+			toolReqCount := result.WebSearchCalls + result.SearchCount + result.FetchCount
+			effectiveModel := strings.TrimSpace(result.UpstreamModel)
+			if effectiveModel == "" {
+				effectiveModel = strings.TrimSpace(result.Model)
+			}
+			standaloneTool := result.WebSearchCalls > 0 ||
+				(result.ImageCount == 0 && result.VideoCount == 0 &&
+					(effectiveModel == "" || effectiveModel == DeepSeekToolsLabelSearch || effectiveModel == DeepSeekToolsLabelFetch))
+			applyAccountStatsCostWithTurnsAndSurcharge(ctx, usageLog, s.channelService, s.billingService,
+				account.ID, effGroupID, result.UpstreamModel, result.Model,
+				tokens, result.TurnUsages, tokenBaseTotalCost, toolSurchargeTotal, toolReqCount, standaloneTool, accountRateMultiplier, pricingAt,
+			)
 		}
-		standaloneTool := result.WebSearchCalls > 0 ||
-			(result.ImageCount == 0 && result.VideoCount == 0 &&
-				(effectiveModel == "" || effectiveModel == DeepSeekToolsLabelSearch || effectiveModel == DeepSeekToolsLabelFetch))
-		applyAccountStatsCostWithTurnsAndSurcharge(ctx, usageLog, s.channelService, s.billingService,
-			account.ID, effGroupID, result.UpstreamModel, result.Model,
-			tokens, result.TurnUsages, tokenBaseTotalCost, toolSurchargeTotal, toolReqCount, standaloneTool, accountRateMultiplier, pricingAt,
-		)
 	}
 	if (result.Usage.Refusal || result.PolicyRefusalBilled || usageLog.RequestType == RequestTypeClaudeRefusal) &&
 		usageLog.AccountStatsCost == nil && !nonBillableUpstreamError && preWaiveTotalCost > 0 {
@@ -931,7 +954,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	} else if apiKey.Group != nil {
 		if isDeepSeekToolOnlyCharge && apiKey.Group.ToolRateIndependent {
 			subsiteEligible = false
-		} else if (isVideoUsage || (result.MiniMaxH3BaseCost != nil && result.VideoCount > 0)) && (cost == nil || cost.BillingMode != string(BillingModeToken)) && apiKey.Group.VideoRateIndependent {
+		} else if (isVideoUsage || ((result.MiniMaxH3BaseCost != nil || result.videoDirectComponentCost != nil) && result.VideoCount > 0)) && (cost == nil || cost.BillingMode != string(BillingModeToken)) && apiKey.Group.VideoRateIndependent {
 			subsiteEligible = false
 		} else if (isPerImageCharge && apiKey.Group.ImageRateIndependent) ||
 			(result.ImageCount > 0 && independentImageTokenRateApplies(apiKey, cost)) {
@@ -1160,12 +1183,12 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCostWithBranch(
 		}
 		return cost, false, surcharge, nil
 	}
-	if result != nil && result.MiniMaxH3BaseCost != nil && result.VideoCount > 0 {
-		return s.calculateOpenAIVideoCost(ctx, billingModel, apiKey, result, videoMultiplier), false, 0, nil
+	if result != nil && (result.MiniMaxH3BaseCost != nil || result.videoDirectComponentCost != nil) && result.VideoCount > 0 {
+		return s.calculateOpenAIVideoCostAt(ctx, billingModel, apiKey, result, videoMultiplier, pricingAt), false, 0, nil
 	}
 	if isGrokVideoUsageResult(result, billingModels) {
 		if resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey); resolved == nil || resolved.Mode != BillingModeToken {
-			return s.calculateOpenAIVideoCost(ctx, billingModel, apiKey, result, videoMultiplier), false, 0, nil
+			return s.calculateOpenAIVideoCostAt(ctx, billingModel, apiKey, result, videoMultiplier, pricingAt), false, 0, nil
 		}
 	}
 	if result != nil && result.OCRPages > 0 {
@@ -1694,33 +1717,185 @@ func (s *OpenAIGatewayService) calculateOpenAIImageCost(
 	return s.billingService.CalculateImageCost(billingModel, sizeTier, result.ImageCount, groupConfig, multiplier)
 }
 
-func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
+func (s *OpenAIGatewayService) resolveVideoAddonAmountsForCost(
+	ctx context.Context,
+	billingModel string,
+	provider string,
+	apiKey *APIKey,
+	result *OpenAIForwardResult,
+	pricingAt time.Time,
+) (imageSurcharge decimal.Decimal, inputVideoCost decimal.Decimal, timeMult float64, frozen bool) {
+	timeMult = 1.0
+	if result == nil {
+		return decimal.Zero, decimal.Zero, 1.0, false
+	}
+	hasFrozenAddons := result.VideoAddonsFrozen ||
+		result.VideoInputImageSurcharge != nil ||
+		result.VideoInputUnitPrice != nil ||
+		result.VideoTimeMultiplier != nil
+	if hasFrozenAddons {
+		if result.VideoTimeMultiplier != nil && *result.VideoTimeMultiplier > 0 {
+			timeMult = *result.VideoTimeMultiplier
+		}
+		if result.VideoInputImageSurcharge != nil && *result.VideoInputImageSurcharge > 0 {
+			imageSurcharge = decimal.NewFromFloat(*result.VideoInputImageSurcharge)
+		}
+		if result.VideoHasInputVideo && result.VideoInputUnitPrice != nil && *result.VideoInputUnitPrice > 0 {
+			var inputSecs float64
+			if result.VideoInputSeconds != nil && !math.IsNaN(*result.VideoInputSeconds) && !math.IsInf(*result.VideoInputSeconds, 0) && *result.VideoInputSeconds >= 0 {
+				inputSecs = *result.VideoInputSeconds
+			} else if result.VideoInputReserveSeconds > 0 {
+				inputSecs = float64(result.VideoInputReserveSeconds)
+				logger.L().Warn("media_billing.input_video_seconds_fallback_to_reserve",
+					zap.String("component", "service.openai_gateway"),
+					zap.String("provider", provider),
+					zap.String("model", billingModel),
+					zap.String("request_id", result.RequestID),
+					zap.Int("reserve_seconds", result.VideoInputReserveSeconds),
+				)
+			}
+			if inputSecs > 0 {
+				inputVideoCost = decimal.NewFromFloat(*result.VideoInputUnitPrice).Mul(decimal.NewFromFloat(inputSecs))
+			}
+		}
+		return imageSurcharge, inputVideoCost, timeMult, true
+	}
+
+	resolved := s.resolveVideoAddonChannelPricing(ctx, billingModel, result.UpstreamModel, provider, apiKey)
+	if resolved == nil || resolved.Mode != BillingModeVideo || resolved.channelPricing == nil || resolved.channelPricing.VideoPricing == nil {
+		return decimal.Zero, decimal.Zero, 1.0, false
+	}
+	vp := resolved.channelPricing.VideoPricing
+	if tm := resolvedChannelTimeMultiplier(resolved, pricingAt); tm > 0 {
+		timeMult = tm
+	}
+	imageSurcharge = CalculateVideoInputImageSurcharge(vp, result.VideoInputImageCount)
+	if result.VideoHasInputVideo {
+		res := NormalizeVideoBillingResolutionForProvider(provider, billingModel, result.VideoResolution)
+		if unitPrice, configured, matched := LookupInputVideoUnitPrice(vp, provider, billingModel, res); configured && matched && unitPrice > 0 {
+			var inputSecs float64
+			if result.VideoInputSeconds != nil && !math.IsNaN(*result.VideoInputSeconds) && !math.IsInf(*result.VideoInputSeconds, 0) && *result.VideoInputSeconds >= 0 {
+				inputSecs = *result.VideoInputSeconds
+			} else if vp.InputVideoReserveSeconds != nil && *vp.InputVideoReserveSeconds > 0 {
+				inputSecs = float64(*vp.InputVideoReserveSeconds)
+				logger.L().Warn("media_billing.input_video_seconds_fallback_to_reserve",
+					zap.String("component", "service.openai_gateway"),
+					zap.String("provider", provider),
+					zap.String("model", billingModel),
+					zap.String("request_id", result.RequestID),
+					zap.Int("reserve_seconds", *vp.InputVideoReserveSeconds),
+				)
+			}
+			if inputSecs > 0 {
+				inputVideoCost = decimal.NewFromFloat(unitPrice).Mul(decimal.NewFromFloat(inputSecs))
+			}
+		}
+	}
+	return imageSurcharge, inputVideoCost, timeMult, false
+}
+
+func combineVideoCostWithAddons(
+	base *CostBreakdown,
+	imageSurcharge decimal.Decimal,
+	inputVideoCost decimal.Decimal,
+	timeMult float64,
+	applyTimeToBase bool,
+	multiplier float64,
+) *CostBreakdown {
+	if base == nil {
+		return nil
+	}
+	if timeMult <= 0 {
+		timeMult = 1.0
+	}
+	if !imageSurcharge.IsPositive() && !inputVideoCost.IsPositive() && (!applyTimeToBase || timeMult == 1) {
+		return base
+	}
+	baseDec := decimal.NewFromFloat(base.TotalCost)
+	var totalDec decimal.Decimal
+	if applyTimeToBase {
+		totalDec = baseDec.Add(inputVideoCost)
+		if timeMult != 1 {
+			totalDec = totalDec.Mul(decimal.NewFromFloat(timeMult))
+		}
+	} else {
+		iv := inputVideoCost
+		if timeMult != 1 && iv.IsPositive() {
+			iv = iv.Mul(decimal.NewFromFloat(timeMult))
+		}
+		totalDec = baseDec.Add(iv)
+	}
+	if imageSurcharge.IsPositive() {
+		totalDec = totalDec.Add(imageSurcharge)
+	}
+	if multiplier < 0 {
+		multiplier = 0
+	}
+	actualDec := totalDec.Mul(decimal.NewFromFloat(multiplier))
+	out := *base
+	out.TotalCost = totalDec.InexactFloat64()
+	out.ActualCost = actualDec.InexactFloat64()
+	out.BillingMode = string(BillingModeVideo)
+	return &out
+}
+
+func (s *OpenAIGatewayService) calculateOpenAIVideoCostAt(
 	ctx context.Context,
 	billingModel string,
 	apiKey *APIKey,
 	result *OpenAIForwardResult,
 	multiplier float64,
+	pricingAt time.Time,
 ) *CostBreakdown {
+	if result.videoDirectComponentCost != nil {
+		base := decimal.NewFromFloat(*result.videoDirectComponentCost)
+		actual := base.Mul(decimal.NewFromFloat(multiplier))
+		return &CostBreakdown{
+			TotalCost:   base.InexactFloat64(),
+			ActualCost:  actual.InexactFloat64(),
+			BillingMode: string(BillingModeVideo),
+		}
+	}
 	if result.MiniMaxH3BaseCost != nil {
-		return &CostBreakdown{TotalCost: *result.MiniMaxH3BaseCost, ActualCost: *result.MiniMaxH3BaseCost * multiplier, BillingMode: string(BillingModeVideo)}
+		outputBase := decimal.NewFromFloat(*result.MiniMaxH3BaseCost)
+		imageSurcharge, inputVideoCost, timeMult, _ := s.resolveVideoAddonAmountsForCost(
+			ctx, billingModel, VideoProviderMiniMaxH3, apiKey, result, pricingAt,
+		)
+		totalDec := outputBase.Add(inputVideoCost)
+		if timeMult != 1 {
+			totalDec = totalDec.Mul(decimal.NewFromFloat(timeMult))
+		}
+		if imageSurcharge.IsPositive() {
+			totalDec = totalDec.Add(imageSurcharge)
+		}
+		actualDec := totalDec.Mul(decimal.NewFromFloat(multiplier))
+		return &CostBreakdown{
+			TotalCost:   totalDec.InexactFloat64(),
+			ActualCost:  actualDec.InexactFloat64(),
+			BillingMode: string(BillingModeVideo),
+		}
 	}
 	videoCount := result.VideoCount
 	if videoCount <= 0 {
 		videoCount = 1
 	}
-	resolution := NormalizeVideoBillingResolutionForModel(billingModel, result.VideoResolution)
+	resolution := NormalizeVideoBillingResolutionForProvider(result.VideoProvider, billingModel, result.VideoResolution)
 	durationSeconds := NormalizeVideoBillingDurationSecondsForProvider(result.VideoProvider, result.VideoDurationSeconds)
+	imageSurcharge, inputVideoCost, addonTimeMult, hasFrozenAddons := s.resolveVideoAddonAmountsForCost(
+		ctx, billingModel, result.VideoProvider, apiKey, result, pricingAt,
+	)
 	resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey)
 	if resolved != nil && resolved.Source == PricingSourceGroup && resolved.Mode == BillingModeVideo {
 		gid := apiKey.Group.ID
 		cost, err := s.billingService.CalculateCostUnified(CostInput{
 			Ctx: ctx, Model: billingModel, GroupID: &gid, Group: apiKey.Group,
 			RequestCount: videoCount, UsageUnits: float64(videoCount * durationSeconds),
-			SizeTier: resolution, VideoDurationSeconds: durationSeconds, VideoWithAudio: result.VideoWithAudio,
-			RateMultiplier: multiplier, Resolver: s.resolver, Resolved: resolved,
+			SizeTier: resolution, VideoProvider: result.VideoProvider, VideoDurationSeconds: durationSeconds,
+			VideoWithAudio: result.VideoWithAudio,
+			RateMultiplier: multiplier, PricingAt: time.Time{}, Resolver: s.resolver, Resolved: resolved,
 		})
 		if err == nil {
-			return cost
+			return combineVideoCostWithAddons(cost, imageSurcharge, inputVideoCost, addonTimeMult, true, multiplier)
 		}
 	}
 	// A group card can also price async video per task (per_request / image,
@@ -1734,21 +1909,23 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 		cost, err := s.billingService.CalculateCostUnified(CostInput{
 			Ctx: ctx, Model: billingModel, GroupID: &gid, Group: apiKey.Group,
 			RequestCount: videoCount, SizeTier: resolution,
-			RateMultiplier: multiplier, Resolver: s.resolver, Resolved: resolved,
+			RateMultiplier: multiplier, PricingAt: pricingAt, Resolver: s.resolver, Resolved: resolved,
 		})
 		if err == nil {
-			return cost
+			return combineVideoCostWithAddons(cost, imageSurcharge, inputVideoCost, addonTimeMult, false, multiplier)
 		}
 	}
 	groupConfig := videoPriceConfigFromAPIKey(apiKey)
 	if apiKeyHasConfiguredVideoPrice(apiKey, billingModel, resolution) {
-		return s.billingService.CalculateVideoCostForProvider(result.VideoProvider, billingModel, resolution, videoCount, durationSeconds, groupConfig, multiplier)
+		base := s.billingService.CalculateVideoCostForProvider(result.VideoProvider, billingModel, resolution, videoCount, durationSeconds, groupConfig, multiplier)
+		return combineVideoCostWithAddons(base, imageSurcharge, inputVideoCost, addonTimeMult, false, multiplier)
 	}
 	if refreshed := s.apiKeyWithFreshGroupMediaPricing(ctx, apiKey); refreshed != apiKey {
 		apiKey = refreshed
 		groupConfig = videoPriceConfigFromAPIKey(apiKey)
 		if apiKeyHasConfiguredVideoPrice(apiKey, billingModel, resolution) {
-			return s.billingService.CalculateVideoCostForProvider(result.VideoProvider, billingModel, resolution, videoCount, durationSeconds, groupConfig, multiplier)
+			base := s.billingService.CalculateVideoCostForProvider(result.VideoProvider, billingModel, resolution, videoCount, durationSeconds, groupConfig, multiplier)
+			return combineVideoCostWithAddons(base, imageSurcharge, inputVideoCost, addonTimeMult, false, multiplier)
 		}
 	}
 	if resolved != nil && resolved.Source == PricingSourceChannel &&
@@ -1756,8 +1933,17 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 		// 渠道 per_request/image 定价保持"按请求次数"口径（价格由管理员按次配置），不乘视频时长。
 		gid := apiKey.Group.ID
 		units := float64(videoCount)
+		calcPricingAt := pricingAt
+		applyTimeToBase := false
 		if resolved.Mode == BillingModeVideo {
 			units = float64(videoCount * durationSeconds)
+			calcPricingAt = time.Time{}
+			applyTimeToBase = true
+			if !hasFrozenAddons {
+				if tm := resolvedChannelTimeMultiplier(resolved, pricingAt); tm > 0 {
+					addonTimeMult = tm
+				}
+			}
 		}
 		cost, err := s.billingService.CalculateCostUnified(CostInput{
 			Ctx:                  ctx,
@@ -1767,20 +1953,23 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 			RequestCount:         videoCount,
 			UsageUnits:           units,
 			SizeTier:             resolution,
+			VideoProvider:        result.VideoProvider,
 			VideoDurationSeconds: durationSeconds,
 			VideoWithAudio:       result.VideoWithAudio,
 			RateMultiplier:       multiplier,
+			PricingAt:            calcPricingAt,
 			Resolver:             s.resolver,
 			Resolved:             resolved,
 		})
 		if err == nil {
 			cost.BillingMode = string(BillingModeVideo)
-			return cost
+			return combineVideoCostWithAddons(cost, imageSurcharge, inputVideoCost, addonTimeMult, applyTimeToBase, multiplier)
 		}
 		logger.LegacyPrintf("service.openai_gateway", "Calculate video channel cost failed: %v", err)
 	}
 
-	return s.billingService.CalculateVideoCostForProvider(result.VideoProvider, billingModel, resolution, videoCount, durationSeconds, groupConfig, multiplier)
+	base := s.billingService.CalculateVideoCostForProvider(result.VideoProvider, billingModel, resolution, videoCount, durationSeconds, groupConfig, multiplier)
+	return combineVideoCostWithAddons(base, imageSurcharge, inputVideoCost, addonTimeMult, false, multiplier)
 }
 
 func (s *OpenAIGatewayService) apiKeyWithFreshGroupMediaPricing(ctx context.Context, apiKey *APIKey) *APIKey {
@@ -1882,6 +2071,40 @@ func (s *OpenAIGatewayService) resolveOpenAIChannelPricing(ctx context.Context, 
 	resolved := s.resolver.Resolve(ctx, PricingInput{Model: billingModel, GroupID: &gid, Group: apiKey.Group})
 	if resolved.Source == PricingSourceGroup || resolved.Source == PricingSourceChannel {
 		return resolved
+	}
+	return nil
+}
+
+// resolveVideoAddonChannelPricing resolves a BillingModeVideo channel/group pricing
+// card carrying structured VideoPricing (input image surcharge / input video rates).
+// For MiniMax-H3, aliases may map onto "MiniMax-H3", so fallback checks upstreamModel
+// and canonical "minimax-h3" when the client-facing billingModel has no video card.
+func (s *OpenAIGatewayService) resolveVideoAddonChannelPricing(
+	ctx context.Context,
+	billingModel, upstreamModel, provider string,
+	apiKey *APIKey,
+) *ResolvedPricing {
+	hasVideoPricing := func(r *ResolvedPricing) bool {
+		return r != nil && r.Mode == BillingModeVideo && r.channelPricing != nil && r.channelPricing.VideoPricing != nil
+	}
+	if r := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey); hasVideoPricing(r) {
+		return r
+	}
+	if provider == VideoProviderMiniMaxH3 {
+		seen := map[string]struct{}{strings.ToLower(strings.TrimSpace(billingModel)): {}}
+		for _, cand := range []string{strings.TrimSpace(upstreamModel), MiniMaxH3PriceFamily} {
+			key := strings.ToLower(cand)
+			if key == "" {
+				continue
+			}
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			if r := s.resolveOpenAIChannelPricing(ctx, cand, apiKey); hasVideoPricing(r) {
+				return r
+			}
+		}
 	}
 	return nil
 }

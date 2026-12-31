@@ -44,4 +44,16 @@ describe('Grok video model pricing form', () => {
       'grok-imagine-video-2': { '480p': 0.2 }
     })
   })
+
+  it('round-trips minimax-h3 resolution tiers without injecting Grok 720p placeholders (#1507)', () => {
+    const form = createVideoModelPricesForm({
+      'minimax-h3': { '480p': 0.01, '768p': 0.02, '1080p': 0.05 }
+    })
+
+    expect(form['minimax-h3']).toEqual({ '480p': 0.01, '768p': 0.02, '1080p': 0.05 })
+    expect('720p' in form['minimax-h3']).toBe(false)
+    expect(serializeVideoModelPrices(form)).toEqual({
+      'minimax-h3': { '480p': 0.01, '768p': 0.02, '1080p': 0.05 }
+    })
+  })
 })

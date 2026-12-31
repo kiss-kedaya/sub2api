@@ -36,7 +36,7 @@ export function createVideoModelPricesForm(
   for (const [rawFamily, rawTiers] of Object.entries(prices ?? {})) {
     const family = normalizeFamily(rawFamily)
     if (!family || !rawTiers || typeof rawTiers !== 'object') continue
-    form[family] = emptyTiers()
+    form[family] = family === 'minimax-h3' ? {} : emptyTiers()
     for (const [rawResolution, rawPrice] of Object.entries(rawTiers)) {
       const price = normalizePrice(rawPrice)
       if (price !== null) form[family][rawResolution.trim().toLowerCase()] = price

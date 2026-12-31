@@ -361,6 +361,25 @@ type OpenAIForwardResult struct {
 	VideoDurationSeconds int
 	// VideoWithAudio 标记该视频请求是否开启音频生成，供渠道视频定价应用音频加价或倍率。
 	VideoWithAudio bool
+	// VideoInputImageCount 是本次视频任务的输入图片总数（含首尾帧与参考图，#1503）。
+	VideoInputImageCount int
+	// VideoInputImageSurcharge 是提交时冻结的输入图片附加费（已换算至余额单位，不乘分时倍率，#1503）。
+	VideoInputImageSurcharge *float64
+	// VideoHasInputVideo 标记本次视频任务是否携带输入参考视频（#1505）。
+	VideoHasInputVideo bool
+	// VideoInputSeconds 是上游成功状态响应顶层 usage.input_seconds（nil 表示缺失或非法；0 表示明确免费，#1505）。
+	VideoInputSeconds *float64
+	// VideoInputReserveSeconds 是提交时冻结的参考视频预扣秒数（#1505）。
+	VideoInputReserveSeconds int
+	// VideoInputUnitPrice 是提交时冻结的参考视频每秒单价（已换算至余额单位，#1505）。
+	VideoInputUnitPrice *float64
+	// VideoTimeMultiplier 是提交时冻结的渠道分时倍率（nil 表示 1.0）。
+	VideoTimeMultiplier *float64
+	// VideoAddonsFrozen 标记创建时已冻结输入媒体附加费与分时倍率（包含 0/1.0），
+	// 完成结算不得再回退查询实时渠道配置。
+	VideoAddonsFrozen bool
+	// videoDirectComponentCost 是媒体异步预扣拆分准备独立分量（图片附加费 / 参考视频每秒基线）时的内部基价。
+	videoDirectComponentCost *float64
 	// WebSearchCalls 是 Codex alpha/search 网页搜索调用次数（每次成功请求为 1）。
 	// 上游不返回 usage 字段，>0 时走按次计费（分组单价 × 次数 × 倍率）。
 	WebSearchCalls int

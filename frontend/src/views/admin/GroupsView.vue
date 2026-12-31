@@ -1156,13 +1156,19 @@ const validateGroupModelPricing = (entries: PricingFormEntry[]): boolean => {
           tier.price != null &&
           tier.price !== "",
       ) ?? false);
+    const hasInputMediaVideoPricing =
+      entry.billing_mode === "video" &&
+      ((entry.video_pricing?.input_image_price != null &&
+        entry.video_pricing.input_image_price !== "") ||
+        Object.keys(entry.video_pricing?.input_video_prices ?? {}).length > 0);
     if (
       (entry.billing_mode === "per_request" ||
         entry.billing_mode === "image" ||
         entry.billing_mode === "video") &&
       (entry.per_request_price == null || entry.per_request_price === "") &&
       (!entry.intervals || entry.intervals.length === 0) &&
-      !hasCatchAllVideoTier
+      !hasCatchAllVideoTier &&
+      !hasInputMediaVideoPricing
     ) {
       appStore.showError(
         `${modelLabel}: ${t("admin.channels.form.perRequestPriceRequired")}`,

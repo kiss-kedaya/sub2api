@@ -805,3 +805,50 @@ func TestChannelHandler_DomesticCNYAndVideoPricingRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestChannelVideoPricingInputImageAndVideoDTORoundTrip(t *testing.T) {
+	payload := `{
+		"name": "minimax-video-addons",
+		"model_pricing": [{
+			"platform": "minimax",
+			"models": ["minimax-h3"],
+			"billing_mode": "video",
+			"pricing_currency": "CNY",
+			"video_pricing": {
+				"unit": "per_second",
+				"input_image_free_count": 1,
+				"input_image_price": 0.05,
+				"input_video_prices": {"480P": 0.02, "768p": 0.04, "1080p": 0.08},
+				"input_video_reserve_seconds": 10
+			}
+		}]
+	}`
+	var req createChannelRequest
+	require.NoError(t, json.Unmarshal([]byte(payload), &req))
+
+	svcPricing := pricingRequestToService(req.ModelPricing, true)
+	require.Len(t, svcPricing, 1)
+	vp := svcPricing[0].VideoPricing
+	require.NotNil(t, vp)
+	require.Equal(t, intPtr(1), vp.InputImageFreeCount)
+	require.Equal(t, float64Ptr(0.05), vp.InputImagePrice)
+	require.Equal(t, intPtr(10), vp.InputVideoReserveSeconds)
+	require.Equal(t, map[string]float64{"480P": 0.02, "768p": 0.04, "1080p": 0.08}, vp.InputVideoPrices)
+
+	require.NoError(t, service.ValidateChannelVideoPricing(vp))
+	require.Equal(t, map[string]float64{"480p": 0.02, "768p": 0.04, "1080p": 0.08}, vp.InputVideoPrices)
+
+	respVP := videoPricingToResponse(vp)
+	require.NotNil(t, respVP)
+	require.Equal(t, intPtr(1), respVP.InputImageFreeCount)
+	require.Equal(t, float64Ptr(0.05), respVP.InputImagePrice)
+	require.Equal(t, intPtr(10), respVP.InputVideoReserveSeconds)
+	require.Equal(t, map[string]float64{"480p": 0.02, "768p": 0.04, "1080p": 0.08}, respVP.InputVideoPrices)
+
+	// Duplicate normalized keys ("768P" and "768p") must survive request conversion so validation rejects them.
+	dupReq := channelVideoPricingRequest{
+		InputVideoPrices:         map[string]float64{"768P": 0.03, "768p": 0.04},
+		InputVideoReserveSeconds: intPtr(10),
+	}
+	require.Error(t, service.ValidateChannelVideoPricing(videoPricingRequestToService(&dupReq)))
+}

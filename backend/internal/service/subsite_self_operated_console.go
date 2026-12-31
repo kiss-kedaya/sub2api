@@ -2823,6 +2823,9 @@ func validateAndNormalizeSubsiteSearchPrice(price *float64) (*float64, error) {
 }
 
 func validateSubsiteVideoModelPrices(prices map[string]map[string]float64) error {
+	if err := ValidateVideoModelPrices(prices); err != nil {
+		return err
+	}
 	if len(prices) > 64 {
 		return infraerrors.BadRequest("INVALID_MEDIA_PRICE", "video_model_prices cannot exceed 64 models")
 	}

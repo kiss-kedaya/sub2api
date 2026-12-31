@@ -24,6 +24,10 @@ export interface ChannelVideoPricing {
   audio_price?: number | null
   audio_multiplier?: number | null
   duration_tiers?: ChannelVideoDurationTier[]
+  input_image_free_count?: number | null
+  input_image_price?: number | null
+  input_video_prices?: Record<string, number> | null
+  input_video_reserve_seconds?: number | null
 }
 
 export interface PricingInterval {

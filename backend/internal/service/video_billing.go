@@ -1,11 +1,13 @@
 package service
 
 import (
+	"fmt"
 	"log/slog"
 	"math"
 	"sort"
 	"strings"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 )
 
@@ -132,10 +134,22 @@ func NormalizeVideoModelPrices(in map[string]map[string]float64) map[string]map[
 				continue
 			}
 			if family == MiniMaxH3PriceFamily {
-				if tierKey == MiniMaxH3PerSecond || tierKey == MiniMaxH3PerRequest {
-					normalizedTiers[tierKey] = price
-				} else if _, valid := miniMaxH3RequestSeconds(tierKey); valid {
-					normalizedTiers[tierKey] = price
+				normKey := strings.ToLower(strings.TrimSpace(tierKey))
+				if isValidMiniMaxH3TariffKey(normKey) {
+					if existing, exists := normalizedTiers[normKey]; exists && existing != price {
+						slog.Warn("video_model_prices_conflicting_tier_price",
+							"model_key", modelKey,
+							"family", family,
+							"resolution", normKey,
+							"previous_price", existing,
+							"price", price)
+					}
+					normalizedTiers[normKey] = price
+				} else {
+					slog.Warn("video_model_prices_unknown_resolution_dropped",
+						"model_key", modelKey,
+						"family", family,
+						"resolution", tierKey)
 				}
 				continue
 			}
@@ -210,6 +224,57 @@ func LookupVideoModelPrice(prices map[string]map[string]float64, model, resoluti
 		if price, ok := tierPrices[MiniMaxH3PerSecond]; ok {
 			p := price
 			return &p
+		}
+	}
+	return nil
+}
+
+// ValidateVideoModelPrices strictly validates group video_model_prices on write
+// paths (CreateGroup / UpdateGroup / subsite self-operated groups) without
+// affecting tolerant historical reads via NormalizeVideoModelPrices.
+//
+// For minimax-h3, keys are trimmed+lowercased and must be one of:
+// 480p, 768p, 1080p, per_second, per_request, or request_<1..30>s.
+// Unknown keys, duplicate keys after normalization, and negative/NaN/Inf prices
+// are rejected with an error identifying the specific offending key.
+func ValidateVideoModelPrices(in map[string]map[string]float64) error {
+	if len(in) == 0 {
+		return nil
+	}
+	modelKeys := make([]string, 0, len(in))
+	for modelKey := range in {
+		modelKeys = append(modelKeys, modelKey)
+	}
+	sort.Strings(modelKeys)
+
+	seenMiniMaxKeys := make(map[string]string)
+	for _, modelKey := range modelKeys {
+		family := strings.ToLower(strings.TrimSpace(modelKey))
+		if family != MiniMaxH3PriceFamily {
+			continue
+		}
+		tiers := in[modelKey]
+		tierKeys := make([]string, 0, len(tiers))
+		for tierKey := range tiers {
+			tierKeys = append(tierKeys, tierKey)
+		}
+		sort.Strings(tierKeys)
+		for _, rawKey := range tierKeys {
+			normKey := strings.ToLower(strings.TrimSpace(rawKey))
+			if !isValidMiniMaxH3TariffKey(normKey) {
+				return infraerrors.BadRequest("INVALID_VIDEO_MODEL_PRICES",
+					fmt.Sprintf("invalid minimax-h3 video_model_prices key %q: allowed keys are 480p, 768p, 1080p, per_second, per_request, request_<1..30>s", rawKey))
+			}
+			price := tiers[rawKey]
+			if math.IsNaN(price) || math.IsInf(price, 0) || price < 0 || price > maxChannelPriceValue {
+				return infraerrors.BadRequest("INVALID_VIDEO_MODEL_PRICES",
+					fmt.Sprintf("invalid minimax-h3 video_model_prices price for key %q: must be a finite number between 0 and %.0f", rawKey, maxChannelPriceValue))
+			}
+			if prevRaw, dup := seenMiniMaxKeys[normKey]; dup {
+				return infraerrors.BadRequest("INVALID_VIDEO_MODEL_PRICES",
+					fmt.Sprintf("duplicate minimax-h3 video_model_prices key %q (conflicts with %q after normalization to %q)", rawKey, prevRaw, normKey))
+			}
+			seenMiniMaxKeys[normKey] = rawKey
 		}
 	}
 	return nil

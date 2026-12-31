@@ -876,7 +876,17 @@ func classifyVideoChannelCard(resolved *ResolvedPricing, resolver *ModelPricingR
 				break
 			}
 		}
-		if allZero && (cp.VideoPricing.AudioPrice == nil || *cp.VideoPricing.AudioPrice == 0) {
+		inputVideoZero := true
+		for _, p := range cp.VideoPricing.InputVideoPrices {
+			if p > 0 {
+				inputVideoZero = false
+				break
+			}
+		}
+		if allZero &&
+			(cp.VideoPricing.AudioPrice == nil || *cp.VideoPricing.AudioPrice == 0) &&
+			(cp.VideoPricing.InputImagePrice == nil || *cp.VideoPricing.InputImagePrice == 0) &&
+			inputVideoZero {
 			return PricingStatusExplicitFree, true
 		}
 		if preRequest {
