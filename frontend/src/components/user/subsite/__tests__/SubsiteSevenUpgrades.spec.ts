@@ -136,8 +136,11 @@ describe('Subsite 7-feature modular components', () => {
     expect(wrapper.find('[data-testid="profit-trend-bars-diverging"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="profit-bar-negative-2026-12-29"]').exists()).toBe(true)
 
-    // Click earlier day updates interactive breakdown strip
-    await wrapper.get('[data-testid="profit-bar-2026-12-28"]').trigger('click')
+    // Click earlier day updates interactive breakdown strip and keeps column buttons box-free
+    const barBtn = wrapper.get('[data-testid="profit-bar-2026-12-28"]')
+    await barBtn.trigger('click')
+    expect(barBtn.classes()).toContain('bg-transparent')
+    expect(barBtn.classes()).not.toContain('ring-1')
     expect(wrapper.get('[data-testid="profit-breakdown-date"]').text()).toBe('2026-12-28')
     expect(wrapper.get('[data-testid="profit-breakdown-wallet"]').text()).toBe('$10.0000')
     expect(wrapper.get('[data-testid="profit-breakdown-cost"]').text()).toBe('$4.0000')

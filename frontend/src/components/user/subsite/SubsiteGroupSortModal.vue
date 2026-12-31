@@ -31,7 +31,7 @@
           :data-testid="`subsite-group-sort-platform-${opt.value || 'all'}`"
           @click="activePlatform = opt.value"
         >
-          <PlatformIcon v-if="opt.value" :platform="toGroupPlatform(opt.value)" size="xs" />
+          <PlatformIcon v-if="opt.icon" :platform="opt.icon" size="xs" />
           <span>{{ opt.label }}</span>
           <span class="rounded-full bg-elevated px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-default">
             {{ opt.count }}
@@ -218,6 +218,13 @@ import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import { subsiteAdminAPI, type SubsiteGroupConfig, type SubsiteSelfOperatedGroup } from '@/api/subsiteAdmin'
 import { useAppStore } from '@/stores'
+import type { GroupPlatform } from '@/types'
+import {
+  keyProviderForGroup,
+  keyProviderForPlatform,
+  orderKeyProviders,
+  type KeyProvider,
+} from '@/utils/apiKeyProviders'
 import { fetchPaginatedItems } from '@/utils/paginatedItems'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
 import { extractSubsiteErrorMessage, formatSubsiteRate, toGroupPlatform } from '@/utils/subsiteFormat'
@@ -262,43 +269,74 @@ function platformLabel(platform: string): string {
   return te(key) ? t(key) : platform || '-'
 }
 
+const PROVIDER_FILTER_DEFS: ReadonlyArray<{ value: KeyProvider; icon: GroupPlatform }> = [
+  { value: 'anthropic', icon: 'anthropic' },
+  { value: 'openai', icon: 'openai' },
+  { value: 'cn', icon: 'deepseek' },
+  { value: 'other', icon: 'gemini' },
+]
+
+function itemProvider(item: Pick<SortableSubsiteGroupItem, 'platform' | 'display_name'>): KeyProvider {
+  return keyProviderForGroup({ platform: item.platform, name: item.display_name })
+}
+
+function providerFilterLabel(provider: KeyProvider): string {
+  if (provider === 'anthropic') return 'Anthropic'
+  if (provider === 'openai') return 'OpenAI'
+  if (provider === 'cn') return t('keys.providerCN')
+  return t('keys.providerOther')
+}
+
+/**
+ * Filter pills align 1:1 with the Create API Key provider tabs (`keyProviderForGroup`),
+ * so domestic `composite` groups (e.g. 国模全家桶) appear alongside `deepseek`/`qwen`/`kimi`
+ * under the same 「国产模型」 bucket and can be freely reordered relative to each other.
+ */
 const platformOptions = computed(() => {
-  const counts = new Map<string, number>()
+  const counts = new Map<KeyProvider, number>()
   for (const item of orderedItems.value) {
-    const p = item.platform || ''
-    if (!p) continue
-    counts.set(p, (counts.get(p) ?? 0) + 1)
+    const provider = itemProvider(item)
+    counts.set(provider, (counts.get(provider) ?? 0) + 1)
   }
-  const platforms = Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]))
+  const orderedDefs = orderKeyProviders(PROVIDER_FILTER_DEFS, appStore.effectiveApiKeyPlatformOrder)
+  const providerPills = orderedDefs
+    .filter((def) => (counts.get(def.value) ?? 0) > 0)
+    .map((def) => ({
+      value: def.value as string,
+      icon: def.icon as GroupPlatform | null,
+      label: providerFilterLabel(def.value),
+      count: counts.get(def.value) ?? 0,
+    }))
   return [
-    { value: '', label: t('subsiteAdmin.pricing.filters.platformAll'), count: orderedItems.value.length },
-    ...platforms.map(([value, count]) => ({
-      value,
-      label: platformLabel(value),
-      count,
-    })),
+    {
+      value: '',
+      icon: null as GroupPlatform | null,
+      label: t('subsiteAdmin.pricing.filters.platformAll'),
+      count: orderedItems.value.length,
+    },
+    ...providerPills,
   ]
 })
 
 /**
- * When a platform filter pill is active, dragging or moving items inside the filtered
- * view updates ONLY those items' slots inside `orderedItems`, preserving other platforms'
+ * When a provider category pill is active, dragging or moving items inside the filtered
+ * view updates ONLY those items' slots inside `orderedItems`, preserving other categories'
  * positions without scrambling unrelated groups.
  */
 const displayedItems = computed<SortableSubsiteGroupItem[]>({
   get() {
     if (!activePlatform.value) return orderedItems.value
-    return orderedItems.value.filter((item) => item.platform === activePlatform.value)
+    return orderedItems.value.filter((item) => itemProvider(item) === activePlatform.value)
   },
   set(nextDisplayed) {
     if (!activePlatform.value) {
       orderedItems.value = nextDisplayed
       return
     }
-    const targetPlatform = activePlatform.value
+    const targetProvider = activePlatform.value
     let cursor = 0
     orderedItems.value = orderedItems.value.map((item) => {
-      if (item.platform !== targetPlatform) return item
+      if (itemProvider(item) !== targetProvider) return item
       const replacement = nextDisplayed[cursor]
       cursor += 1
       return replacement ?? item
@@ -377,11 +415,33 @@ async function loadSortableGroups() {
     ])
     if (seq !== loadSeq) return
     orderedItems.value = buildSortableItems(hostedRes.items ?? [], selfOpGroups ?? [])
-    const requestedPlatform = (props.initialPlatform || '').trim()
-    if (requestedPlatform && orderedItems.value.some((item) => item.platform === requestedPlatform)) {
+    const requestedPlatform = (props.initialPlatform || '').trim().toLowerCase()
+    if (!requestedPlatform) {
+      activePlatform.value = ''
+    } else if (
+      (requestedPlatform === 'anthropic' ||
+        requestedPlatform === 'openai' ||
+        requestedPlatform === 'cn' ||
+        requestedPlatform === 'other') &&
+      orderedItems.value.some((item) => itemProvider(item) === requestedPlatform)
+    ) {
       activePlatform.value = requestedPlatform
     } else {
-      activePlatform.value = ''
+      const matchedProviders = new Set(
+        orderedItems.value
+          .filter((item) => item.platform.trim().toLowerCase() === requestedPlatform)
+          .map((item) => itemProvider(item)),
+      )
+      if (matchedProviders.size === 1) {
+        activePlatform.value = Array.from(matchedProviders)[0]
+      } else if (matchedProviders.size === 0) {
+        const fallbackProvider = keyProviderForPlatform(requestedPlatform)
+        activePlatform.value = orderedItems.value.some((item) => itemProvider(item) === fallbackProvider)
+          ? fallbackProvider
+          : ''
+      } else {
+        activePlatform.value = ''
+      }
     }
   } catch (error) {
     if (seq !== loadSeq) return

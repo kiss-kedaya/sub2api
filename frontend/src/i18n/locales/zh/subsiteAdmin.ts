@@ -739,7 +739,7 @@ export default {
       fieldHint: '数字越小越靠前（0 – 1000000，默认 0）',
       invalidInput: '排序权重须为 0 至 1000000 之间的整数',
       selfOperatedBadge: '自营',
-      platformFilteredHint: '当前仅调整所选平台内的相对顺序，不影响其他平台分组的位置。',
+      platformFilteredHint: '当前按创建密钥分类筛选，仅调整该分类内分组的相对顺序，不影响其他分类分组的位置。',
       totalCount: '共 {count} 个可排序分组',
       emptyTitle: '暂无可排序的分组',
       emptyDescription: '请先在分组定价中配置并上架至少一个分组，或创建自营分组后再进行排序。',

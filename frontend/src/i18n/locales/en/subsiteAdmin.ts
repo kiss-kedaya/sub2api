@@ -739,7 +739,7 @@ export default {
       fieldHint: 'Lower numbers appear first (0 – 1,000,000; default 0)',
       invalidInput: 'Sort order must be an integer between 0 and 1,000,000',
       selfOperatedBadge: 'Self-Operated',
-      platformFilteredHint: 'Reordering within a platform keeps other platforms in their original positions.',
+      platformFilteredHint: 'Filtered by API Key provider category; reordering updates relative order inside this category without shifting other categories.',
       totalCount: '{count} sortable group(s)',
       emptyTitle: 'No sortable groups yet',
       emptyDescription: 'Configure at least one distributable group or create a self-operated group before sorting.',
