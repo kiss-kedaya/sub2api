@@ -572,6 +572,12 @@ type VideoCreateAddonPricing struct {
 	TimeMultiplier           float64
 }
 
+// channelVideoPricingHasInputMediaAddons reports whether a channel video card
+// configures input-image surcharge (#1503) or input-reference-video pricing (#1505).
+func channelVideoPricingHasInputMediaAddons(vp *ChannelVideoPricing) bool {
+	return vp != nil && (vp.InputImagePrice != nil || len(vp.InputVideoPrices) > 0)
+}
+
 // ResolveVideoCreateAddonPricing validates and freezes create-time input-image
 // surcharge (#1503) and input-reference-video pricing (#1505) BEFORE upstream
 // submission so missing output-resolution rates fail fast and mid-flight price
@@ -595,8 +601,10 @@ func (s *OpenAIGatewayService) ResolveVideoCreateAddonPricing(
 		return out, nil
 	}
 	vp := resolved.channelPricing.VideoPricing
-	if tm := resolvedChannelTimeMultiplier(resolved, pricingAt); tm > 0 {
-		out.TimeMultiplier = tm
+	if provider != VideoProviderMiniMaxH3 || channelVideoPricingHasInputMediaAddons(vp) {
+		if tm := resolvedChannelTimeMultiplier(resolved, pricingAt); tm > 0 {
+			out.TimeMultiplier = tm
+		}
 	}
 	if img := CalculateVideoInputImageSurcharge(vp, info.TotalInputImageCount()); img.IsPositive() {
 		out.ImageSurcharge = img.InexactFloat64()
@@ -951,6 +959,16 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 		result.MiniMaxH3BaseCost = &outputCost
 		one := 1.0
 		result.VideoTimeMultiplier = &one
+		result.VideoAddonsFrozen = true
+	} else if !tokenBilled {
+		// Freeze the create-time channel time multiplier onto the output probe
+		// (with zero add-ons since add-ons are priced as separate intents) so
+		// output and input-video intents cannot drift across a time-pricing boundary.
+		tm := timeMult
+		zero := 0.0
+		result.VideoTimeMultiplier = &tm
+		result.VideoInputImageSurcharge = &zero
+		result.VideoAddonsFrozen = true
 	}
 	copyInput.Result = &result
 	seconds := NormalizeVideoBillingDurationSecondsForProvider(pending.Provider, pending.VideoDurationSeconds)
@@ -959,7 +977,7 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 	var unit *MediaBillingIntent
 	var durationUnits map[int]MediaBillingIntent
 	var outputBaseIntent MediaBillingIntent
-	outputBaseFactor := 1.0
+	var outputBaseFactor float64
 
 	if tokenBilled || pending.Provider == VideoProviderMiniMaxH3 {
 		var err error
@@ -1405,9 +1423,17 @@ func (s *OpenAIGatewayService) SettleGrokVideoBillingJob(ctx context.Context, jo
 				extras = append(extras, videoMediaIntentTerm{intent: *snapshot.InputImageSurcharge, factor: 1.0})
 			}
 			if snapshot.InputVideoConfigured && snapshot.Pending.HasInputVideo && snapshot.InputVideoPerSecond != nil {
+				inputSeconds := result.VideoInputSeconds
+				if inputSeconds == nil && strings.TrimSpace(result.VideoStatus) == "" &&
+					snapshot.Pending.Provider == VideoProviderMiniMaxH3 &&
+					job.AccountID > 0 && strings.TrimSpace(job.UpstreamTaskID) != "" {
+					if account, accErr := s.GetVideoProviderBoundAccount(ctx, job.AccountID, snapshot.Pending.Provider); accErr == nil && account != nil {
+						inputSeconds = s.FetchVideoStatusInputSeconds(ctx, account, snapshot.Pending.Provider, job.UpstreamTaskID)
+					}
+				}
 				var settledInputSecs float64
-				if result.VideoInputSeconds != nil && !math.IsNaN(*result.VideoInputSeconds) && !math.IsInf(*result.VideoInputSeconds, 0) && *result.VideoInputSeconds >= 0 {
-					settledInputSecs = *result.VideoInputSeconds
+				if inputSeconds != nil && !math.IsNaN(*inputSeconds) && !math.IsInf(*inputSeconds, 0) && *inputSeconds >= 0 {
+					settledInputSecs = *inputSeconds
 				} else {
 					settledInputSecs = float64(snapshot.InputVideoReserveSeconds)
 					logger.L().Warn("media_billing.input_video_seconds_fallback_to_reserve",
@@ -1768,6 +1794,52 @@ func (s *OpenAIGatewayService) settleSucceededVideoStatus(ctx context.Context, j
 		result.Usage.OutputTokens = int(status.Usage.OutputTokens)
 	}
 	return s.SettleGrokVideoBillingJob(ctx, job, result)
+}
+
+// FetchVideoStatusInputSeconds queries the provider's status endpoint once to
+// recover upstream usage.input_seconds (#1505) when completion is first observed
+// on a binary /content download that carries no usage metadata.
+func (s *OpenAIGatewayService) FetchVideoStatusInputSeconds(
+	ctx context.Context,
+	account *Account,
+	provider, taskID string,
+) *float64 {
+	if s == nil || account == nil || strings.TrimSpace(taskID) == "" {
+		return nil
+	}
+	endpoint := GrokMediaEndpointVideoStatus
+	switch provider {
+	case VideoProviderSeedance:
+		endpoint = SeedanceEndpointStatus
+	case VideoProviderMiniMaxH3:
+		endpoint = MiniMaxH3EndpointStatus
+	}
+	// Strip any caller-installed before-publish settlement hook to prevent recursion.
+	statusCtx, cancel := context.WithTimeout(ContextWithGrokMediaBeforePublish(ctx, nil), 10*time.Second)
+	defer cancel()
+	writer := &mediaStatusWriter{headers: make(http.Header)}
+	c, _ := gin.CreateTestContext(writer)
+	req, err := http.NewRequestWithContext(statusCtx, http.MethodGet, "/v1/videos/"+taskID, nil)
+	if err != nil {
+		return nil
+	}
+	c.Request = req
+	statusResult, err := s.ForwardGrokMedia(statusCtx, c, account, endpoint, taskID, nil, "")
+	if err != nil {
+		return nil
+	}
+	if statusResult != nil && statusResult.VideoInputSeconds != nil &&
+		!math.IsNaN(*statusResult.VideoInputSeconds) && !math.IsInf(*statusResult.VideoInputSeconds, 0) &&
+		*statusResult.VideoInputSeconds >= 0 {
+		v := *statusResult.VideoInputSeconds
+		return &v
+	}
+	if parsed := parseVideoUsageInputSeconds(writer.body); parsed != nil &&
+		!math.IsNaN(*parsed) && !math.IsInf(*parsed, 0) && *parsed >= 0 {
+		v := *parsed
+		return &v
+	}
+	return nil
 }
 
 func (s *OpenAIGatewayService) pollGrokVideoBillingJob(ctx context.Context, job *MediaBillingJob) error {

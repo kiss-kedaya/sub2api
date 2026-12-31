@@ -783,6 +783,7 @@ import {
   formIntervalsToAPI,
   formTimePricingToAPI,
   formVideoPricingToAPI,
+  hasInputMediaVideoPricingWithoutOutputBase,
   isDomesticChannelPlatform,
   isValidPositiveMultiplier,
   mTokToPerToken,
@@ -2509,10 +2510,10 @@ async function handleSubmit() {
             tier.price != null &&
             tier.price !== '',
         ) ?? false)
-      const hasInputMediaVideoPricing =
-        entry.billing_mode === 'video' &&
-        ((entry.video_pricing?.input_image_price != null && entry.video_pricing.input_image_price !== '') ||
-          Object.keys(entry.video_pricing?.input_video_prices ?? {}).length > 0)
+      const hasInputMediaVideoPricing = hasInputMediaVideoPricingWithoutOutputBase(
+        section.platform,
+        entry,
+      )
       if ((entry.billing_mode === 'per_request' || entry.billing_mode === 'image' || entry.billing_mode === 'video') &&
           (entry.per_request_price == null || entry.per_request_price === '') &&
           (!entry.intervals || entry.intervals.length === 0) &&

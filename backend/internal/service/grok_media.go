@@ -293,13 +293,23 @@ func parseGrokMediaJSONRequest(body []byte, info *GrokMediaRequestInfo) {
 		case "video_url":
 			info.HasInputVideo = true
 		default:
-			if hasJSONVideoValue(item.Get("video_url")) {
+			hasVid, err := inspectJSONVideoValue(item.Get("video_url"))
+			if err != nil {
+				info.ParseErr = err
+				return
+			}
+			if hasVid {
 				info.HasInputVideo = true
 			}
 		}
 	}
 	for _, field := range []string{"video", "video_url", "reference_video", "base_video", "input_video", "reference_videos"} {
-		if hasJSONVideoValue(gjson.GetBytes(body, field)) {
+		hasVid, err := inspectJSONVideoValue(gjson.GetBytes(body, field))
+		if err != nil {
+			info.ParseErr = err
+			return
+		}
+		if hasVid {
 			info.HasInputVideo = true
 		}
 	}
@@ -418,7 +428,10 @@ func parseGrokMediaMultipartRequest(contentType string, body []byte, info *GrokM
 			if len(trimmed) > 0 && validJSON(trimmed) {
 				parsed := gjson.ParseBytes(trimmed)
 				if parsed.IsObject() {
-					collectMiniMaxH3MetadataContent(parsed, info)
+					if err := collectMiniMaxH3MetadataContent(parsed, info); err != nil {
+						info.ParseErr = err
+						return
+					}
 				}
 			}
 			continue
@@ -463,7 +476,12 @@ func parseGrokMediaMultipartRequest(contentType string, body []byte, info *GrokM
 					parsed := gjson.Parse(value)
 					if parsed.IsArray() {
 						for _, item := range parsed.Array() {
-							if strings.EqualFold(strings.TrimSpace(item.Get("type").String()), "video_url") || hasJSONVideoValue(item.Get("video_url")) {
+							hasVid, vidErr := inspectJSONVideoValue(item.Get("video_url"))
+							if vidErr != nil {
+								info.ParseErr = vidErr
+								return
+							}
+							if strings.EqualFold(strings.TrimSpace(item.Get("type").String()), "video_url") || hasVid {
 								info.HasInputVideo = true
 								continue
 							}
@@ -472,11 +490,18 @@ func parseGrokMediaMultipartRequest(contentType string, body []byte, info *GrokM
 								info.orderedInputs = append(info.orderedInputs, grokMediaInputRef{URL: extracted, IsReference: isRef})
 							}
 						}
-					} else if strings.EqualFold(strings.TrimSpace(parsed.Get("type").String()), "video_url") || hasJSONVideoValue(parsed.Get("video_url")) {
-						info.HasInputVideo = true
-					} else if extracted := extractGrokMediaImageURL(parsed); extracted != "" {
-						info.InputImageURLs = append(info.InputImageURLs, extracted)
-						info.orderedInputs = append(info.orderedInputs, grokMediaInputRef{URL: extracted, IsReference: isRef})
+					} else {
+						hasVid, vidErr := inspectJSONVideoValue(parsed.Get("video_url"))
+						if vidErr != nil {
+							info.ParseErr = vidErr
+							return
+						}
+						if strings.EqualFold(strings.TrimSpace(parsed.Get("type").String()), "video_url") || hasVid {
+							info.HasInputVideo = true
+						} else if extracted := extractGrokMediaImageURL(parsed); extracted != "" {
+							info.InputImageURLs = append(info.InputImageURLs, extracted)
+							info.orderedInputs = append(info.orderedInputs, grokMediaInputRef{URL: extracted, IsReference: isRef})
+						}
 					}
 				} else {
 					info.InputImageURLs = append(info.InputImageURLs, value)
@@ -1132,6 +1157,7 @@ func ExtractGrokVideoBillingFromStatusBody(statusBody []byte, pending *GrokVideo
 		res.VideoInputUnitPrice = clonePricingFloat64(pending.InputVideoUnitPrice)
 		res.VideoInputReserveSeconds = pending.InputVideoReserveSeconds
 		res.VideoTimeMultiplier = clonePricingFloat64(pending.VideoTimeMultiplier)
+		res.VideoAddonsFrozen = pending.VideoAddonsFrozen
 	}
 	return res
 }
@@ -1361,6 +1387,7 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 		VideoCount:           usage.VideoCount,
 		VideoResolution:      usage.VideoResolution,
 		VideoDurationSeconds: usage.VideoDurationSeconds,
+		VideoInputSeconds:    clonePricingFloat64(usage.VideoInputSeconds),
 	}
 	if endpoint == GrokMediaEndpointVideoStatus || endpoint == GrokMediaEndpointVideoGenerationsStatus {
 		result.VideoStatus = strings.ToLower(strings.TrimSpace(gjson.GetBytes(respBody, "status").String()))
@@ -1550,6 +1577,8 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 		result.VideoCount = billed.VideoCount
 		result.VideoResolution = billed.VideoResolution
 		result.VideoDurationSeconds = billed.VideoDurationSeconds
+		result.VideoInputSeconds = clonePricingFloat64(billed.VideoInputSeconds)
+		result.VideoStatus = strings.ToLower(strings.TrimSpace(gjson.GetBytes(statusBody, "status").String()))
 	}
 	if err := runGrokMediaBeforePublish(ctx, result); err != nil {
 		return nil, err
@@ -1961,6 +1990,7 @@ type grokMediaUsageMetadata struct {
 	VideoCount           int
 	VideoResolution      string
 	VideoDurationSeconds int
+	VideoInputSeconds    *float64
 }
 
 func grokMediaUsageFromResponse(endpoint GrokMediaEndpoint, requestInfo GrokMediaRequestInfo, responseBody []byte) grokMediaUsageMetadata {
@@ -1989,6 +2019,7 @@ func grokMediaUsageFromResponse(endpoint GrokMediaEndpoint, requestInfo GrokMedi
 				meta.VideoCount = billed.VideoCount
 				meta.VideoResolution = billed.VideoResolution
 				meta.VideoDurationSeconds = billed.VideoDurationSeconds
+				meta.VideoInputSeconds = clonePricingFloat64(billed.VideoInputSeconds)
 			}
 		}
 	}

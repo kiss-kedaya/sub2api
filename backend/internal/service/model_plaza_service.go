@@ -1087,29 +1087,6 @@ func plazaMiniMaxH3DisplayPricing(g *Group) *ChannelModelPricing {
 	validPrice := func(p float64) bool {
 		return p >= 0 && !math.IsNaN(p) && !math.IsInf(p, 0)
 	}
-	resOrder := []string{VideoBillingResolution480P, VideoBillingResolution768P, VideoBillingResolution1080P}
-	var resIntervals []PricingInterval
-	for _, resKey := range resOrder {
-		if price, ok := tariff[resKey]; ok && validPrice(price) {
-			v := price
-			resIntervals = append(resIntervals, PricingInterval{
-				TierLabel:       resKey,
-				PerRequestPrice: &v,
-			})
-		}
-	}
-	var perSecPtr *float64
-	if price, ok := tariff[MiniMaxH3PerSecond]; ok && validPrice(price) {
-		v := price
-		perSecPtr = &v
-	}
-	if len(resIntervals) > 0 || perSecPtr != nil {
-		return &ChannelModelPricing{
-			BillingMode:     BillingModeVideo,
-			PerRequestPrice: perSecPtr,
-			Intervals:       resIntervals,
-		}
-	}
 	var perReqPtr *float64
 	if price, ok := tariff[MiniMaxH3PerRequest]; ok && validPrice(price) {
 		v := price
@@ -1137,11 +1114,42 @@ func plazaMiniMaxH3DisplayPricing(g *Group) *ChannelModelPricing {
 			PerRequestPrice: &v,
 		})
 	}
-	if perReqPtr != nil || len(reqIntervals) > 0 {
+	// Follow QuoteMiniMaxH3Video precedence: flat per_request always shadows
+	// resolution tiers (480p/768p/1080p) and per_second fallback.
+	if perReqPtr != nil {
 		return &ChannelModelPricing{
 			BillingMode:     BillingModePerRequest,
 			PerRequestPrice: perReqPtr,
 			Intervals:       reqIntervals,
+		}
+	}
+	resOrder := []string{VideoBillingResolution480P, VideoBillingResolution768P, VideoBillingResolution1080P}
+	var resIntervals []PricingInterval
+	for _, resKey := range resOrder {
+		if price, ok := tariff[resKey]; ok && validPrice(price) {
+			v := price
+			resIntervals = append(resIntervals, PricingInterval{
+				TierLabel:       resKey,
+				PerRequestPrice: &v,
+			})
+		}
+	}
+	var perSecPtr *float64
+	if price, ok := tariff[MiniMaxH3PerSecond]; ok && validPrice(price) {
+		v := price
+		perSecPtr = &v
+	}
+	if len(resIntervals) > 0 || perSecPtr != nil {
+		return &ChannelModelPricing{
+			BillingMode:     BillingModeVideo,
+			PerRequestPrice: perSecPtr,
+			Intervals:       resIntervals,
+		}
+	}
+	if len(reqIntervals) > 0 {
+		return &ChannelModelPricing{
+			BillingMode: BillingModePerRequest,
+			Intervals:   reqIntervals,
 		}
 	}
 	return nil

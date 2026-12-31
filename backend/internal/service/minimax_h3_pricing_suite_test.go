@@ -5,10 +5,12 @@ package service
 import (
 	"bytes"
 	"context"
+	"io"
 	"math"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
+	"strings"
 	"testing"
 	"time"
 
@@ -706,5 +708,226 @@ func TestVideoAddonsNonDurableParityFrozenZeroAndPlazaDisplay(t *testing.T) {
 		require.Equal(t, "480p", p.Intervals[0].TierLabel)
 		require.Equal(t, "768p", p.Intervals[1].TierLabel)
 		require.Equal(t, "1080p", p.Intervals[2].TierLabel)
+	})
+
+	t.Run("model plaza respects flat per_request precedence over resolution tiers", func(t *testing.T) {
+		g := &Group{
+			VideoModelPrices: map[string]map[string]float64{
+				MiniMaxH3PriceFamily: {MiniMaxH3PerRequest: 0.50, "768p": 0.02, "request_5s": 0.25},
+			},
+		}
+		p := plazaMiniMaxH3DisplayPricing(g)
+		require.NotNil(t, p)
+		require.Equal(t, BillingModePerRequest, p.BillingMode)
+		require.NotNil(t, p.PerRequestPrice)
+		require.InDelta(t, 0.50, *p.PerRequestPrice, 1e-9)
+		require.Len(t, p.Intervals, 1)
+		require.Equal(t, "5s", p.Intervals[0].TierLabel)
+	})
+}
+
+func TestCodeRabbitPricingSuiteRegressions(t *testing.T) {
+	t.Run("deeply nested JSON video payload rejected cleanly without recursion overflow", func(t *testing.T) {
+		deep := strings.Repeat("[", 2000) + `{"url":"https://vid.example/a.mp4"}` + strings.Repeat("]", 2000)
+		mmBody := []byte(`{"model":"MiniMax-H3","prompt":"a","reference_videos":` + deep + `}`)
+		_, err := ParseMiniMaxH3Request(mmBody)
+		require.ErrorContains(t, err, "maximum depth")
+
+		seedBody := []byte(`{"model":"doubao-seedance-1-0","content":[{"type":"reference","video_url":` + deep + `}]}`)
+		_, err = ParseSeedanceRequest(seedBody)
+		require.ErrorContains(t, err, "maximum depth")
+
+		grokBody := []byte(`{"model":"grok-imagine-video","video_url":` + deep + `}`)
+		grokInfo := ParseGrokMediaRequest("application/json", grokBody)
+		require.ErrorContains(t, grokInfo.ParseErr, "maximum depth")
+	})
+
+	t.Run("oversized multipart reference field rejected instead of truncated", func(t *testing.T) {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		require.NoError(t, mw.WriteField("model", "MiniMax-H3"))
+		require.NoError(t, mw.WriteField("prompt", "waves"))
+		require.NoError(t, mw.WriteField("input_reference", strings.Repeat("a", miniMaxH3MaxMultipartMetadataBytes+64)))
+		require.NoError(t, mw.Close())
+
+		_, err := ParseMiniMaxH3RequestWithContentType(mw.FormDataContentType(), buf.Bytes())
+		require.ErrorContains(t, err, "is invalid or too large")
+	})
+
+	t.Run("grok status usage.input_seconds preserved including explicit zero", func(t *testing.T) {
+		body := []byte(`{"status":"done","video":{"url":"https://vidgen.x.ai/out.mp4","duration":6},"usage":{"input_seconds":0}}`)
+		meta := grokMediaUsageFromResponse(GrokMediaEndpointVideoStatus, GrokMediaRequestInfo{}, body)
+		require.Equal(t, 1, meta.VideoCount)
+		require.NotNil(t, meta.VideoInputSeconds)
+		require.Zero(t, *meta.VideoInputSeconds)
+	})
+
+	t.Run("content-triggered MiniMax-H3 settlement fetches status usage.input_seconds instead of reserve", func(t *testing.T) {
+		svc, repo, input, _ := newMediaBillingServiceTest(t)
+		input.Account.Platform = PlatformMiniMax
+		input.APIKey.Group.Platform = PlatformMiniMax
+		input.APIKey.Group.VideoRateIndependent = true
+		input.APIKey.Group.VideoRateMultiplier = 1.0
+		input.APIKey.Group.VideoModelPrices = map[string]map[string]float64{
+			MiniMaxH3PriceFamily: {"768p": 0.02},
+		}
+		reserve10 := 10
+		ch := Channel{
+			ID: 701, Name: "h3-content-status", Status: StatusActive, GroupIDs: []int64{input.APIKey.Group.ID},
+			ModelPricing: []ChannelModelPricing{{
+				Platform:    PlatformMiniMax,
+				Models:      []string{"minimax-h3"},
+				BillingMode: BillingModeVideo,
+				VideoPricing: &ChannelVideoPricing{
+					InputVideoPrices:         map[string]float64{"768p": 0.03},
+					InputVideoReserveSeconds: &reserve10,
+				},
+			}},
+		}
+		chSvc := NewChannelService(&mockChannelRepository{
+			listAllFn: func(context.Context) ([]Channel, error) { return []Channel{ch}, nil },
+			getGroupPlatformsFn: func(context.Context, []int64) (map[int64]string, error) {
+				return map[int64]string{input.APIKey.Group.ID: PlatformMiniMax}, nil
+			},
+		}, nil, nil, nil, nil)
+		svc.channelService = chSvc
+		svc.resolver = NewModelPricingResolver(chSvc, svc.billingService)
+
+		h3Acc := miniMaxH3TestAccount()
+		h3Acc.ID = input.Account.ID
+		svc.accountRepo = mediaAccountRepo{account: h3Acc}
+		upstream := &httpUpstreamRecorder{responses: []*http.Response{{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"id":"task-content-first","object":"video","status":"completed","usage":{"input_seconds":14}}`)),
+		}}}
+		svc.httpUpstream = upstream
+
+		quote := 0.10 // 5s * 0.02
+		input.Result = &OpenAIForwardResult{Model: "MiniMax-H3", BillingModel: "MiniMax-H3", UpstreamModel: "MiniMax-H3"}
+		pending := GrokVideoPendingBilling{
+			Provider:             VideoProviderMiniMaxH3,
+			MiniMaxH3BaseCost:    &quote,
+			GroupID:              input.APIKey.Group.ID,
+			BindingGroupID:       9,
+			Model:                "MiniMax-H3",
+			BillingModel:         "MiniMax-H3",
+			UpstreamModel:        "MiniMax-H3",
+			VideoResolution:      "768p",
+			VideoDurationSeconds: 5,
+			HasInputVideo:        true,
+			CreatedAt:            time.Now().Format(time.RFC3339Nano),
+		}
+		ctx := context.Background()
+		job, err := svc.CreateGrokVideoBillingJob(ctx, input, pending)
+		require.NoError(t, err)
+		// Reserve: 0.10 + 10*0.03 = 0.40
+		require.InDelta(t, 0.40, job.ReservedAmount, 1e-8)
+		require.NoError(t, svc.SubmitGrokVideoBillingJob(ctx, job, MiniMaxH3TaskKey("task-content-first"), pending))
+
+		stored, err := repo.GetMediaBillingJob(ctx, 42, 71, MiniMaxH3TaskKey("task-content-first"))
+		require.NoError(t, err)
+		// Simulate content-first settlement (VideoStatus="", VideoInputSeconds=nil) with active before-publish hook to prove non-recursion.
+		settleCtx := ContextWithGrokMediaBeforePublish(ctx, func(context.Context, *OpenAIForwardResult) error {
+			t.Fatal("before-publish hook must not recurse during status lookup")
+			return nil
+		})
+		require.NoError(t, svc.SettleGrokVideoBillingJob(settleCtx, stored, &OpenAIForwardResult{VideoCount: 1}))
+		require.Len(t, upstream.requests, 1, "content-first settlement must fetch status endpoint once")
+		done, err := repo.GetMediaBillingJobByID(ctx, job.ID)
+		require.NoError(t, err)
+		// Settle at 14s (NOT reserve 10s): 0.10 + 14*0.03 = 0.52
+		require.InDelta(t, 0.52, done.Intent.Usage.ActualCost, 1e-8)
+		require.InDelta(t, 100.0-0.52, repo.balance, 1e-8)
+	})
+
+	t.Run("legacy MiniMax-H3 channel TimePricing without input add-ons keeps 1x output cost", func(t *testing.T) {
+		shanghai := time.FixedZone("Asia/Shanghai", 8*3600)
+		peakTime := time.Date(2026, 12, 30, 10, 0, 0, 0, shanghai)
+		svc, _, input, _ := newMediaBillingServiceTest(t)
+		input.Account.Platform = PlatformMiniMax
+		input.APIKey.Group.Platform = PlatformMiniMax
+		input.APIKey.Group.VideoRateIndependent = true
+		input.APIKey.Group.VideoRateMultiplier = 1.0
+		input.APIKey.Group.VideoModelPrices = map[string]map[string]float64{
+			MiniMaxH3PriceFamily: {"768p": 0.02},
+		}
+		perSec := 0.02
+		ch := Channel{
+			ID: 702, Name: "legacy-h3-time", Status: StatusActive, GroupIDs: []int64{input.APIKey.Group.ID},
+			ModelPricing: []ChannelModelPricing{{
+				Platform:        PlatformMiniMax,
+				Models:          []string{"minimax-h3"},
+				BillingMode:     BillingModeVideo,
+				PerRequestPrice: &perSec,
+				VideoPricing:    &ChannelVideoPricing{Unit: ChannelVideoUnitPerSecond}, // no InputImagePrice / InputVideoPrices
+				TimePricing: &ChannelTimePricing{
+					Timezone: "Asia/Shanghai",
+					Periods:  []ChannelTimePricingPeriod{{StartTime: "09:00", EndTime: "12:00", Multiplier: 2.0}},
+				},
+			}},
+		}
+		chSvc := NewChannelService(&mockChannelRepository{
+			listAllFn: func(context.Context) ([]Channel, error) { return []Channel{ch}, nil },
+			getGroupPlatformsFn: func(context.Context, []int64) (map[int64]string, error) {
+				return map[int64]string{input.APIKey.Group.ID: PlatformMiniMax}, nil
+			},
+		}, nil, nil, nil, nil)
+		svc.channelService = chSvc
+		svc.resolver = NewModelPricingResolver(chSvc, svc.billingService)
+		input.PricingAt = peakTime
+		input.Result = &OpenAIForwardResult{Model: "MiniMax-H3", BillingModel: "MiniMax-H3", UpstreamModel: "MiniMax-H3"}
+
+		quote := 0.10
+		pending := GrokVideoPendingBilling{
+			Provider:             VideoProviderMiniMaxH3,
+			MiniMaxH3BaseCost:    &quote,
+			GroupID:              input.APIKey.Group.ID,
+			BindingGroupID:       9,
+			Model:                "MiniMax-H3",
+			BillingModel:         "MiniMax-H3",
+			UpstreamModel:        "MiniMax-H3",
+			VideoResolution:      "768p",
+			VideoDurationSeconds: 5,
+			CreatedAt:            time.Now().Format(time.RFC3339Nano),
+		}
+		job, err := svc.CreateGrokVideoBillingJob(context.Background(), input, pending)
+		require.NoError(t, err)
+		require.InDelta(t, 0.10, job.ReservedAmount, 1e-8, "legacy MiniMax-H3 card without add-ons must stay 1.0x")
+
+		// Non-durable calculation also stays 1.0x.
+		liveCost := svc.calculateOpenAIVideoCostAt(context.Background(), "MiniMax-H3", input.APIKey, &OpenAIForwardResult{
+			VideoCount:        1,
+			VideoProvider:     VideoProviderMiniMaxH3,
+			MiniMaxH3BaseCost: &quote,
+		}, 1.0, peakTime)
+		require.InDelta(t, 0.10, liveCost.ActualCost, 1e-8)
+	})
+
+	t.Run("addon-only BillingModeVideo card allowed for MiniMax/Grok and rejected for OpenAI/Seedance", func(t *testing.T) {
+		imgPrice := 0.05
+		mmCard := ChannelModelPricing{
+			Platform:     PlatformMiniMax,
+			Models:       []string{"minimax-h3"},
+			BillingMode:  BillingModeVideo,
+			VideoPricing: &ChannelVideoPricing{InputImagePrice: &imgPrice},
+		}
+		require.NoError(t, checkBillingModeRequirements(mmCard))
+
+		grokCard := ChannelModelPricing{
+			Platform:     PlatformComposite,
+			Models:       []string{"grok-imagine-video"},
+			BillingMode:  BillingModeVideo,
+			VideoPricing: &ChannelVideoPricing{InputImagePrice: &imgPrice},
+		}
+		require.NoError(t, checkBillingModeRequirements(grokCard))
+
+		seedanceCard := ChannelModelPricing{
+			Platform:     PlatformOpenAI,
+			Models:       []string{"doubao-seedance-1-0"},
+			BillingMode:  BillingModeVideo,
+			VideoPricing: &ChannelVideoPricing{InputImagePrice: &imgPrice},
+		}
+		require.Error(t, checkBillingModeRequirements(seedanceCard))
 	})
 }

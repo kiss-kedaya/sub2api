@@ -80,13 +80,21 @@ func ParseSeedanceRequest(body []byte) (GrokMediaRequestInfo, error) {
 		case "video_url":
 			info.HasInputVideo = true
 		default:
-			if hasJSONVideoValue(item.Get("video_url")) {
+			hasVid, err := inspectJSONVideoValue(item.Get("video_url"))
+			if err != nil {
+				return info, err
+			}
+			if hasVid {
 				info.HasInputVideo = true
 			}
 		}
 	}
 	for _, field := range []string{"video", "video_url", "reference_video", "base_video", "input_video"} {
-		if hasJSONVideoValue(gjson.GetBytes(body, field)) {
+		hasVid, err := inspectJSONVideoValue(gjson.GetBytes(body, field))
+		if err != nil {
+			return info, err
+		}
+		if hasVid {
 			info.HasInputVideo = true
 		}
 	}

@@ -890,9 +890,11 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 				}
 				if addonResolved != nil && addonResolved.Mode == BillingModeVideo && addonResolved.channelPricing != nil && addonResolved.channelPricing.VideoPricing != nil {
 					vp := addonResolved.channelPricing.VideoPricing
-					tm := resolvedChannelTimeMultiplier(addonResolved, time.Now())
-					if tm <= 0 {
-						tm = 1
+					tm := 1.0
+					if channelVideoPricingHasInputMediaAddons(vp) {
+						if resolvedTM := resolvedChannelTimeMultiplier(addonResolved, time.Now()); resolvedTM > 0 {
+							tm = resolvedTM
+						}
 					}
 					inputVideoEst := 0.0
 					if req.VideoHasInputVideo && vp.InputVideoReserveSeconds != nil && *vp.InputVideoReserveSeconds > 0 {
@@ -918,8 +920,28 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 			}
 		}
 		if (!isTokenBilledSeedance || cost <= 0) && d.billing != nil {
-			if b := d.billing.CalculateVideoCostForProvider(req.VideoProvider, model, req.VideoResolution, units, req.VideoDurationSeconds, videoPriceConfigFromAPIKey(apiKey), videoRate); b != nil && b.ActualCost > cost {
-				cost = b.ActualCost
+			if b := d.billing.CalculateVideoCostForProvider(req.VideoProvider, model, req.VideoResolution, units, req.VideoDurationSeconds, videoPriceConfigFromAPIKey(apiKey), videoRate); b != nil {
+				candidateCost := b.ActualCost
+				if req.VideoProvider != VideoProviderMiniMaxH3 && resolved != nil && resolved.Mode == BillingModeVideo && resolved.channelPricing != nil && resolved.channelPricing.VideoPricing != nil {
+					vp := resolved.channelPricing.VideoPricing
+					tm := resolvedChannelTimeMultiplier(resolved, time.Now())
+					if tm <= 0 {
+						tm = 1
+					}
+					inputVideoEst := 0.0
+					if req.VideoHasInputVideo && vp.InputVideoReserveSeconds != nil && *vp.InputVideoReserveSeconds > 0 {
+						if unitPrice, configured, matched := LookupInputVideoUnitPrice(vp, req.VideoProvider, model, req.VideoResolution); configured && matched && unitPrice > 0 {
+							inputVideoEst = unitPrice * float64(*vp.InputVideoReserveSeconds)
+						}
+					}
+					imgEst := CalculateVideoInputImageSurcharge(vp, req.VideoInputImageCount).InexactFloat64()
+					if addonActual := (inputVideoEst*tm + imgEst) * videoRate; addonActual > 0 {
+						candidateCost += addonActual
+					}
+				}
+				if candidateCost > cost {
+					cost = candidateCost
+				}
 			}
 		}
 		if cost <= 0 {

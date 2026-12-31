@@ -4,6 +4,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
@@ -206,30 +207,92 @@ func parseMiniMaxH3OptionalStringField(val gjson.Result, fieldName string) (stri
 	return val.String(), nil
 }
 
-func hasJSONVideoValue(val gjson.Result) bool {
+const maxVideoJSONInspectDepth = 16
+
+func inspectJSONVideoValue(val gjson.Result) (bool, error) {
 	if !val.Exists() || val.Type == gjson.Null {
-		return false
+		return false, nil
 	}
-	switch {
-	case val.Type == gjson.String:
-		return strings.TrimSpace(val.String()) != ""
-	case val.IsArray():
-		for _, item := range val.Array() {
-			if hasJSONVideoValue(item) {
-				return true
+	if val.Type == gjson.String {
+		return strings.TrimSpace(val.String()) != "", nil
+	}
+	if !val.IsArray() && !val.IsObject() {
+		return false, nil
+	}
+	type frame struct {
+		isObject   bool
+		expectKey  bool
+		currentKey string
+		allowVideo bool
+	}
+	dec := json.NewDecoder(strings.NewReader(val.Raw))
+	stack := make([]frame, 0, maxVideoJSONInspectDepth)
+	found := false
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			return found, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("invalid media reference JSON")
+		}
+		if delim, ok := tok.(json.Delim); ok {
+			switch delim {
+			case '[', '{':
+				if len(stack) >= maxVideoJSONInspectDepth {
+					return false, fmt.Errorf("media reference nesting exceeds maximum depth of %d", maxVideoJSONInspectDepth)
+				}
+				parentAllows := true
+				if len(stack) > 0 {
+					parent := &stack[len(stack)-1]
+					if parent.isObject {
+						parentAllows = parent.allowVideo && parent.currentKey == "video_url"
+						parent.expectKey = true
+						parent.currentKey = ""
+					} else {
+						parentAllows = parent.allowVideo
+					}
+				}
+				stack = append(stack, frame{
+					isObject:   delim == '{',
+					expectKey:  delim == '{',
+					allowVideo: parentAllows,
+				})
+			case ']', '}':
+				if len(stack) > 0 {
+					stack = stack[:len(stack)-1]
+				}
+			}
+			continue
+		}
+		if len(stack) == 0 {
+			continue
+		}
+		top := &stack[len(stack)-1]
+		if top.isObject {
+			if top.expectKey {
+				if key, ok := tok.(string); ok {
+					top.currentKey = key
+				} else {
+					top.currentKey = ""
+				}
+				top.expectKey = false
+				continue
+			}
+			if top.allowVideo && (top.currentKey == "url" || top.currentKey == "video_url") {
+				if s, ok := tok.(string); ok && strings.TrimSpace(s) != "" {
+					found = true
+				}
+			}
+			top.expectKey = true
+			top.currentKey = ""
+			continue
+		}
+		if top.allowVideo {
+			if s, ok := tok.(string); ok && strings.TrimSpace(s) != "" {
+				found = true
 			}
 		}
-		return false
-	case val.IsObject():
-		if strings.TrimSpace(val.Get("url").String()) != "" {
-			return true
-		}
-		if nested := val.Get("video_url"); nested.Exists() {
-			return hasJSONVideoValue(nested)
-		}
-		return false
-	default:
-		return false
 	}
 }
 
@@ -274,9 +337,9 @@ func isImageFileExtension(fileName string) bool {
 	}
 }
 
-func collectMiniMaxH3MetadataContent(meta gjson.Result, info *GrokMediaRequestInfo) {
+func collectMiniMaxH3MetadataContent(meta gjson.Result, info *GrokMediaRequestInfo) error {
 	if info == nil || !meta.Exists() || !meta.IsObject() {
-		return
+		return nil
 	}
 	for _, item := range meta.Get("content").Array() {
 		itemType := strings.ToLower(strings.TrimSpace(item.Get("type").String()))
@@ -289,16 +352,21 @@ func collectMiniMaxH3MetadataContent(meta gjson.Result, info *GrokMediaRequestIn
 		case "video_url":
 			info.HasInputVideo = true
 		default:
-			if hasJSONVideoValue(item.Get("video_url")) {
+			hasVid, err := inspectJSONVideoValue(item.Get("video_url"))
+			if err != nil {
+				return err
+			}
+			if hasVid {
 				info.HasInputVideo = true
 			}
 		}
 	}
+	return nil
 }
 
-func collectMiniMaxH3TopLevelMedia(body []byte, info *GrokMediaRequestInfo) {
+func collectMiniMaxH3TopLevelMedia(body []byte, info *GrokMediaRequestInfo) error {
 	if info == nil {
-		return
+		return nil
 	}
 	for _, field := range []string{
 		"first_frame", "first_frame_image", "last_frame", "last_frame_image",
@@ -310,7 +378,11 @@ func collectMiniMaxH3TopLevelMedia(body []byte, info *GrokMediaRequestInfo) {
 		}
 		if val.IsArray() {
 			for _, item := range val.Array() {
-				if strings.EqualFold(strings.TrimSpace(item.Get("type").String()), "video_url") || hasJSONVideoValue(item.Get("video_url")) {
+				hasVid, err := inspectJSONVideoValue(item.Get("video_url"))
+				if err != nil {
+					return err
+				}
+				if strings.EqualFold(strings.TrimSpace(item.Get("type").String()), "video_url") || hasVid {
 					info.HasInputVideo = true
 					continue
 				}
@@ -321,7 +393,11 @@ func collectMiniMaxH3TopLevelMedia(body []byte, info *GrokMediaRequestInfo) {
 			}
 			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(val.Get("type").String()), "video_url") || hasJSONVideoValue(val.Get("video_url")) {
+		hasVid, err := inspectJSONVideoValue(val.Get("video_url"))
+		if err != nil {
+			return err
+		}
+		if strings.EqualFold(strings.TrimSpace(val.Get("type").String()), "video_url") || hasVid {
 			info.HasInputVideo = true
 			continue
 		}
@@ -331,10 +407,15 @@ func collectMiniMaxH3TopLevelMedia(body []byte, info *GrokMediaRequestInfo) {
 		}
 	}
 	for _, field := range []string{"video", "video_url", "reference_video", "base_video", "input_video", "reference_videos"} {
-		if hasJSONVideoValue(gjson.GetBytes(body, field)) {
+		hasVid, err := inspectJSONVideoValue(gjson.GetBytes(body, field))
+		if err != nil {
+			return err
+		}
+		if hasVid {
 			info.HasInputVideo = true
 		}
 	}
+	return nil
 }
 
 // H3 uses the OpenAI Videos protocol (JSON or multipart/form-data), not MiniMax's
@@ -408,8 +489,12 @@ func ParseMiniMaxH3RequestWithContentType(contentType string, body []byte) (Grok
 	}, resPreErr)
 
 	info.WithAudio = parseVideoWithAudioFlag(body)
-	collectMiniMaxH3MetadataContent(gjson.GetBytes(body, "metadata"), &info)
-	collectMiniMaxH3TopLevelMedia(body, &info)
+	if err := collectMiniMaxH3MetadataContent(gjson.GetBytes(body, "metadata"), &info); err != nil {
+		return info, err
+	}
+	if err := collectMiniMaxH3TopLevelMedia(body, &info); err != nil {
+		return info, err
+	}
 	return info, nil
 }
 
@@ -506,7 +591,9 @@ func parseMiniMaxH3MultipartRequest(boundary string, body []byte) (GrokMediaRequ
 						resPreErr = mrErr
 					}
 					metaResRaw = mr
-					collectMiniMaxH3MetadataContent(parsed, &info)
+					if err := collectMiniMaxH3MetadataContent(parsed, &info); err != nil {
+						return info, err
+					}
 				}
 			}
 		case lowerName == "generate_audio" || lowerName == "with_audio" || lowerName == "audio" || lowerName == "sound":
@@ -532,8 +619,8 @@ func parseMiniMaxH3MultipartRequest(boundary string, body []byte) (GrokMediaRequ
 			}
 			raw, readErr := io.ReadAll(io.LimitReader(part, miniMaxH3MaxMultipartMetadataBytes+1))
 			_ = part.Close()
-			if readErr != nil {
-				continue
+			if readErr != nil || len(raw) > miniMaxH3MaxMultipartMetadataBytes {
+				return info, fmt.Errorf("multipart field %q is invalid or too large", name)
 			}
 			val := strings.TrimSpace(string(raw))
 			if val == "" {
@@ -543,7 +630,11 @@ func parseMiniMaxH3MultipartRequest(boundary string, body []byte) (GrokMediaRequ
 				parsed := gjson.Parse(val)
 				if parsed.IsArray() {
 					for _, item := range parsed.Array() {
-						if strings.EqualFold(strings.TrimSpace(item.Get("type").String()), "video_url") || hasJSONVideoValue(item.Get("video_url")) {
+						hasVid, vidErr := inspectJSONVideoValue(item.Get("video_url"))
+						if vidErr != nil {
+							return info, vidErr
+						}
+						if strings.EqualFold(strings.TrimSpace(item.Get("type").String()), "video_url") || hasVid {
 							info.HasInputVideo = true
 							continue
 						}
@@ -552,11 +643,17 @@ func parseMiniMaxH3MultipartRequest(boundary string, body []byte) (GrokMediaRequ
 							info.InputImageURLs = append(info.InputImageURLs, u)
 						}
 					}
-				} else if strings.EqualFold(strings.TrimSpace(parsed.Get("type").String()), "video_url") || hasJSONVideoValue(parsed.Get("video_url")) {
-					info.HasInputVideo = true
-				} else if u := extractGrokMediaImageURL(parsed); u != "" {
-					info.InputImageCount++
-					info.InputImageURLs = append(info.InputImageURLs, u)
+				} else {
+					hasVid, vidErr := inspectJSONVideoValue(parsed.Get("video_url"))
+					if vidErr != nil {
+						return info, vidErr
+					}
+					if strings.EqualFold(strings.TrimSpace(parsed.Get("type").String()), "video_url") || hasVid {
+						info.HasInputVideo = true
+					} else if u := extractGrokMediaImageURL(parsed); u != "" {
+						info.InputImageCount++
+						info.InputImageURLs = append(info.InputImageURLs, u)
+					}
 				}
 			} else {
 				info.InputImageCount++

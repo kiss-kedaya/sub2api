@@ -1429,6 +1429,26 @@ func validatePricingBillingMode(pricing []ChannelModelPricing) error {
 	return nil
 }
 
+func channelVideoModelHasSeparateGroupTariff(p ChannelModelPricing) bool {
+	if p.Platform == PlatformMiniMax || p.Platform == PlatformGrok {
+		return true
+	}
+	if len(p.Models) == 0 {
+		return false
+	}
+	for _, m := range p.Models {
+		trimmed := strings.ToLower(strings.TrimSpace(m))
+		if trimmed == MiniMaxH3PriceFamily || strings.HasPrefix(trimmed, MiniMaxH3PriceFamily+"-") {
+			continue
+		}
+		if CanonicalGrokImagineVideoPriceFamily(trimmed) != "" {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func checkBillingModeRequirements(p ChannelModelPricing) error {
 	if p.BillingMode == BillingModePerRequest || p.BillingMode == BillingModeImage || p.BillingMode == BillingModeVideo {
 		hasCatchAllVideoTier := false
@@ -1440,7 +1460,8 @@ func checkBillingModeRequirements(p ChannelModelPricing) error {
 					break
 				}
 			}
-			if p.VideoPricing.InputImagePrice != nil || len(p.VideoPricing.InputVideoPrices) > 0 {
+			if channelVideoModelHasSeparateGroupTariff(p) &&
+				(p.VideoPricing.InputImagePrice != nil || len(p.VideoPricing.InputVideoPrices) > 0) {
 				hasInputMediaVideoPricing = true
 			}
 		}

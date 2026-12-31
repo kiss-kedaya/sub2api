@@ -742,6 +742,45 @@ function checkIntervalOverlap(sorted: IntervalFormEntry[], t: TranslateFn): stri
   return null
 }
 
+/**
+ * Mirrors backend channelVideoModelHasSeparateGroupTariff: allows add-on-only
+ * video pricing cards (input_image_price / input_video_prices without output
+ * base price) only for platforms/models whose output tariff lives on the group
+ * video_model_prices table (MiniMax-H3 and Grok Imagine Video).
+ */
+export function hasInputMediaVideoPricingWithoutOutputBase(
+  platform: string,
+  entry: PricingFormEntry,
+): boolean {
+  if (entry.billing_mode !== 'video') return false
+  const hasAddons =
+    (entry.video_pricing?.input_image_price != null && entry.video_pricing.input_image_price !== '') ||
+    Object.keys(entry.video_pricing?.input_video_prices ?? {}).length > 0
+  if (!hasAddons) return false
+  const normPlatform = (platform || '').trim().toLowerCase()
+  if (normPlatform === 'minimax' || normPlatform === 'grok') return true
+  if (!entry.models || entry.models.length === 0) return false
+  return entry.models.every((raw) => {
+    let m = raw.trim().toLowerCase()
+    if (m === 'minimax-h3' || m.startsWith('minimax-h3-')) return true
+    for (const prefix of ['xai/', 'x-ai/', 'grok/']) {
+      if (m.startsWith(prefix)) {
+        m = m.slice(prefix.length)
+        break
+      }
+    }
+    return (
+      m === 'grok-imagine-video' ||
+      m === 'grok-imagine-video-preview' ||
+      m.startsWith('grok-imagine-video-') ||
+      m === 'grok-video' ||
+      m === 'grok-video-latest' ||
+      m === 'grok-video-1.5' ||
+      m.includes('video-1.5')
+    )
+  })
+}
+
 /** 平台对应的模型 tag 样式（背景+文字） */
 export function getPlatformTagClass(platform: string): string {
   switch (platform) {

@@ -1766,8 +1766,10 @@ func (s *OpenAIGatewayService) resolveVideoAddonAmountsForCost(
 		return decimal.Zero, decimal.Zero, 1.0, false
 	}
 	vp := resolved.channelPricing.VideoPricing
-	if tm := resolvedChannelTimeMultiplier(resolved, pricingAt); tm > 0 {
-		timeMult = tm
+	if provider != VideoProviderMiniMaxH3 || channelVideoPricingHasInputMediaAddons(vp) {
+		if tm := resolvedChannelTimeMultiplier(resolved, pricingAt); tm > 0 {
+			timeMult = tm
+		}
 	}
 	imageSurcharge = CalculateVideoInputImageSurcharge(vp, result.VideoInputImageCount)
 	if result.VideoHasInputVideo {

@@ -63,4 +63,41 @@ describe('MiniMax-H3 pricing', () => {
       'minimax-h3': { '480p': 0.01, '768p': 0.02, '1080p': 0.05, per_second: 0.025 }
     })
   })
+
+  it('preserves untouched sibling scalar tariffs alongside resolution tiers when editing multi-scalar H3 pricing', () => {
+    const prices = {
+      'minimax-h3': {
+        request_5s: 0,
+        request_10s: 0.25,
+        per_second: 0.03,
+        '768p': 0.02
+      }
+    }
+    const settings = readMiniMaxH3Price(prices)
+    expect(settings).toMatchObject({
+      enabled: true,
+      mode: 'per_second',
+      price: 0.03,
+      sourceKey: 'per_second'
+    })
+
+    // Editing per_second preserves request_5s, request_10s, and 768p.
+    expect(writeMiniMaxH3Price(prices, { ...settings, price: 0.04 })).toEqual({
+      'minimax-h3': {
+        request_5s: 0,
+        request_10s: 0.25,
+        per_second: 0.04,
+        '768p': 0.02
+      }
+    })
+
+    // Toggling off removes only the active scalar key without wiping sibling scalars or resolution tiers.
+    expect(writeMiniMaxH3Price(prices, { ...settings, enabled: false })).toEqual({
+      'minimax-h3': {
+        request_5s: 0,
+        request_10s: 0.25,
+        '768p': 0.02
+      }
+    })
+  })
 })

@@ -764,6 +764,11 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 						}
 						return nil
 					}
+					if endpoint == service.MiniMaxH3EndpointContent &&
+						videoPending != nil && videoPending.InputVideoConfigured && videoPending.HasInputVideo &&
+						result.VideoInputSeconds == nil && strings.TrimSpace(result.VideoStatus) == "" {
+						result.VideoInputSeconds = h.gatewayService.FetchVideoStatusInputSeconds(ctx, account, provider, requestID)
+					}
 				}
 				err := recordGrokMediaUsage(c, h, reqLog, apiKey, subject, subscription, account, result, requestModel, body, requestID)
 				if endpoint.IsImageGenerationRequest() && mediaSettlementRequired(c) && errors.Is(err, service.ErrMediaBillingPending) {
@@ -930,6 +935,11 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		} else if endpoint.IsVideoLookupRequest() && durableVideo == nil {
 			taskID := strings.TrimSpace(requestID)
 			if billResult := prepareVideoProviderCompletionBilling(requestCtx, h, reqLog, apiKey, subject, taskID, result, videoPending, provider); billResult != nil {
+				if endpoint == service.MiniMaxH3EndpointContent &&
+					videoPending != nil && videoPending.InputVideoConfigured && videoPending.HasInputVideo &&
+					billResult.VideoInputSeconds == nil && strings.TrimSpace(billResult.VideoStatus) == "" {
+					billResult.VideoInputSeconds = h.gatewayService.FetchVideoStatusInputSeconds(requestCtx, account, provider, taskID)
+				}
 				if err := recordGrokMediaUsage(c, h, reqLog, apiKey, subject, subscription, account, billResult, billResult.Model, body, taskID); err != nil {
 					reqLog.Error("grok_media.record_usage_failed", zap.Error(err))
 				}
