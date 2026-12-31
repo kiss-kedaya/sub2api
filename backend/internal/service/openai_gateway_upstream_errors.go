@@ -564,6 +564,10 @@ func (s *OpenAIGatewayService) shouldFailoverUpstreamResponse(statusCode int, he
 }
 
 func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponse(account *Account, statusCode int, upstreamMsg string, upstreamBody []byte) bool {
+	return s.shouldFailoverOpenAIUpstreamResponseForContext(context.Background(), account, statusCode, upstreamMsg, upstreamBody)
+}
+
+func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponseForContext(ctx context.Context, account *Account, statusCode int, upstreamMsg string, upstreamBody []byte) bool {
 	// cyber_policy is request-scoped even when an intermediary wraps the
 	// provider response in a retryable 5xx status. Never punish or rotate the
 	// selected credential for it.
@@ -582,7 +586,7 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponse(account *Acc
 	if isOpenAIInvalidEncryptedContentError(statusCode, upstreamMsg, upstreamBody) {
 		return false
 	}
-	if isOpenAICapabilityMismatchUpstreamError(statusCode, upstreamBody) ||
+	if isOpenAICapabilityMismatchUpstreamErrorForContext(ctx, statusCode, upstreamBody) ||
 		isOpenAISIWCSearchIncompleteError(statusCode, upstreamBody) ||
 		isOpenAICodexUpstreamRelayRouteError(statusCode, upstreamBody) {
 		// Mirror UpstreamFailureModelMissing: bare single-account callers
@@ -723,6 +727,9 @@ func openAIStructuredUpstreamErrorCodeMatches(body []byte, expected string) bool
 }
 
 func isOpenAISubscriptionSharingUnsupportedCapabilityError(statusCode int, body []byte) bool {
+	if isOpenAIUnsupportedVideoReadToolError(statusCode, body) {
+		return true
+	}
 	if statusCode != http.StatusBadRequest {
 		return false
 	}
@@ -742,42 +749,110 @@ func isOpenAISubscriptionSharingUnsupportedCapabilityError(statusCode int, body 
 			return true
 		}
 	}
+	return false
+}
+
+// IsOpenAIUnsupportedVideoReadToolError reports whether an OpenAI upstream HTTP
+// 400/422 JSON error explicitly rejects the native Responses video_read tool.
+func IsOpenAIUnsupportedVideoReadToolError(statusCode int, body []byte) bool {
+	return isOpenAIUnsupportedVideoReadToolError(statusCode, body)
+}
+
+// IsOpenAIUnsupportedVideoReadToolErrorForContext mirrors
+// IsOpenAIUnsupportedVideoReadToolError and additionally handles context-scoped
+// rejections when the request carried video_read:
+//   - server-only relays rejecting execution:"client"
+//   - structured code:"unsupported_tool_type" with a generic message on a
+//     video_read-only request (no other unknown hosted tools in the request).
+func IsOpenAIUnsupportedVideoReadToolErrorForContext(ctx context.Context, statusCode int, body []byte) bool {
+	return isOpenAIUnsupportedVideoReadToolErrorForContext(ctx, statusCode, body)
+}
+
+func isOpenAIUnsupportedVideoReadToolErrorForContext(ctx context.Context, statusCode int, body []byte) bool {
 	if isOpenAIUnsupportedVideoReadToolError(statusCode, body) {
+		return true
+	}
+	reqMask := openAISIWCRequiredCapabilitiesFromContext(ctx)
+	if reqMask&OpenAISIWCCapabilityVideoReadClient != 0 && IsOpenAIClientVideoReadServerOnlyError(statusCode, body) {
+		return true
+	}
+	if reqMask&(OpenAISIWCCapabilityVideoRead|OpenAISIWCCapabilityVideoReadClient) != 0 &&
+		reqMask&OpenAISIWCCapabilityHostedTools == 0 &&
+		isOpenAIGenericUnsupportedToolTypeError(statusCode, body) {
 		return true
 	}
 	return false
 }
 
-// IsOpenAIUnsupportedVideoReadToolError reports whether an OpenAI upstream HTTP
-// 400 JSON error explicitly rejects the native Responses video_read tool.
-func IsOpenAIUnsupportedVideoReadToolError(statusCode int, body []byte) bool {
-	return isOpenAIUnsupportedVideoReadToolError(statusCode, body)
+func isOpenAIVideoReadErrorTypeAllowed(errType string) bool {
+	switch errType {
+	case "",
+		"invalid_request_error",
+		"bad_request",
+		"bad_request_error",
+		"invalid_request",
+		"upstream_error",
+		"api_error",
+		"new_api_error",
+		"one_api_error",
+		"unsupported_tool_type":
+		return true
+	default:
+		return false
+	}
 }
 
-// isOpenAIUnsupportedVideoReadToolError reports whether an OpenAI upstream HTTP
-// 400 JSON error explicitly rejects the native Responses video_read tool
-// ("Unsupported tool type: video_read" or "This route does not support video_read."),
-// allowing managed gateways to record the capability gap and fail over to an
-// upstream that supports native video_read.
-func isOpenAIUnsupportedVideoReadToolError(statusCode int, body []byte) bool {
-	if statusCode != http.StatusBadRequest || len(body) == 0 || !gjson.ValidBytes(body) {
+func isOpenAIIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func openAIStringHasExactToken(s, token string) bool {
+	if s == "" || token == "" {
 		return false
 	}
-	errType := strings.ToLower(strings.TrimSpace(openAISIWCErrorType(body)))
-	if errType != "" && errType != "invalid_request_error" && errType != "bad_request" {
-		return false
+	start := 0
+	for {
+		idx := strings.Index(s[start:], token)
+		if idx < 0 {
+			return false
+		}
+		pos := start + idx
+		end := pos + len(token)
+		leftOK := pos == 0 || !isOpenAIIdentByte(s[pos-1])
+		rightOK := end == len(s) || !isOpenAIIdentByte(s[end])
+		if leftOK && rightOK {
+			return true
+		}
+		start = pos + 1
 	}
-	msg := strings.ToLower(strings.TrimSpace(ExtractOpenAISIWCUpstreamErrorMessage(body)))
-	trimmedMsg := strings.TrimRight(msg, ".! ")
-	if trimmedMsg == "this route does not support video_read" ||
-		trimmedMsg == "this route does not support 'video_read'" ||
-		trimmedMsg == `this route does not support "video_read"` ||
-		trimmedMsg == "video_read is not supported" ||
-		trimmedMsg == "video_read is not supported on this route" ||
-		strings.Contains(trimmedMsg, "video_read requires an openai oauth") {
-		return true
+}
+
+func stripOpenAIRelayErrorPrefix(lower string) string {
+	s := strings.TrimSpace(lower)
+	for range 2 {
+		if strings.HasPrefix(s, "[") {
+			if closeIdx := strings.IndexByte(s, ']'); closeIdx > 1 && closeIdx <= 48 {
+				s = strings.TrimSpace(s[closeIdx+1:])
+				s = strings.TrimLeft(s, ":- ")
+				continue
+			}
+		}
+		trimmed := false
+		for _, pfx := range []string{"upstream error:", "bad request:", "invalid request:", "error:"} {
+			if strings.HasPrefix(s, pfx) {
+				s = strings.TrimSpace(s[len(pfx):])
+				trimmed = true
+				break
+			}
+		}
+		if !trimmed {
+			break
+		}
 	}
-	const prefix = "unsupported tool type:"
+	return s
+}
+
+func openAIVideoReadAfterPrefix(msg, prefix string) bool {
 	if !strings.HasPrefix(msg, prefix) {
 		return false
 	}
@@ -789,27 +864,132 @@ func isOpenAIUnsupportedVideoReadToolError(statusCode int, body []byte) bool {
 	if len(rest) == len("video_read") {
 		return true
 	}
-	switch rest[len("video_read")] {
-	case '.', ',', ';', ':', ' ', '\t', '(', ')', '\'', '"', '`':
+	return !isOpenAIIdentByte(rest[len("video_read")])
+}
+
+func isOpenAIGenericUnsupportedToolTypeError(statusCode int, body []byte) bool {
+	if (statusCode != http.StatusBadRequest && statusCode != http.StatusUnprocessableEntity) || len(body) == 0 || !gjson.ValidBytes(body) {
+		return false
+	}
+	errType := strings.ToLower(strings.TrimSpace(openAISIWCErrorType(body)))
+	if !isOpenAIVideoReadErrorTypeAllowed(errType) {
+		return false
+	}
+	errCode := strings.ToLower(strings.TrimSpace(openAISIWCFirstJSONString(body, "error.code", "response.error.code", "detail.code", "code")))
+	if errCode != "unsupported_tool_type" {
+		return false
+	}
+	msg := stripOpenAIRelayErrorPrefix(strings.ToLower(strings.TrimSpace(ExtractOpenAISIWCUpstreamErrorMessage(body))))
+	trimmed := strings.TrimRight(msg, ".! :")
+	switch trimmed {
+	case "",
+		"unsupported tool type",
+		"unsupported tool",
+		"invalid tool type",
+		"tool type is not supported",
+		"tool type not supported",
+		"this tool type is not supported",
+		"不支持该工具类型",
+		"不支持的工具类型":
 		return true
 	default:
 		return false
 	}
 }
 
+// isOpenAIUnsupportedVideoReadToolError reports whether an OpenAI upstream HTTP
+// 400/422 JSON error explicitly rejects the native Responses video_read tool
+// ("Unsupported tool type: video_read", "This route does not support video_read.",
+// relay-wrapped unsupported_tool_type / video_read_not_supported, or Responses
+// tools enum invalid_value for video_read), allowing managed gateways to record
+// the capability gap and fail over to an upstream that supports native video_read.
+func isOpenAIUnsupportedVideoReadToolError(statusCode int, body []byte) bool {
+	if (statusCode != http.StatusBadRequest && statusCode != http.StatusUnprocessableEntity) || len(body) == 0 || !gjson.ValidBytes(body) {
+		return false
+	}
+	errType := strings.ToLower(strings.TrimSpace(openAISIWCErrorType(body)))
+	if !isOpenAIVideoReadErrorTypeAllowed(errType) {
+		return false
+	}
+	errCode := strings.ToLower(strings.TrimSpace(openAISIWCFirstJSONString(body, "error.code", "response.error.code", "detail.code", "code")))
+	if errCode == "video_read_not_supported" {
+		return true
+	}
+	rawMsg := strings.ToLower(strings.TrimSpace(ExtractOpenAISIWCUpstreamErrorMessage(body)))
+	if strings.Contains(rawMsg, "expected one server video_read tool") {
+		return false
+	}
+	msg := stripOpenAIRelayErrorPrefix(rawMsg)
+	trimmedMsg := strings.TrimRight(msg, ".! ")
+	if trimmedMsg == "this route does not support video_read" ||
+		trimmedMsg == "this route does not support 'video_read'" ||
+		trimmedMsg == `this route does not support "video_read"` ||
+		trimmedMsg == "video_read is not supported" ||
+		trimmedMsg == "video_read is not supported on this route" ||
+		trimmedMsg == "video_read is not supported on this channel" ||
+		trimmedMsg == "video_read is not supported by this model" ||
+		trimmedMsg == "video_read is not supported for this model" ||
+		trimmedMsg == "video_read is not enabled on this channel" ||
+		trimmedMsg == "video_read tool is not supported" ||
+		trimmedMsg == "video_read tool is not supported on this route" ||
+		trimmedMsg == "video_read tool is not supported on this channel" ||
+		strings.Contains(trimmedMsg, "video_read requires an openai oauth") {
+		return true
+	}
+	for _, prefix := range []string{
+		"unsupported tool type:",
+		"unsupported tool type ",
+		"unsupported tool:",
+		"unsupported tool ",
+		"invalid tool type:",
+		"invalid tool type ",
+		"this route does not support ",
+		"this channel does not support ",
+		"this model does not support ",
+		"the model does not support ",
+	} {
+		if openAIVideoReadAfterPrefix(msg, prefix) {
+			return true
+		}
+	}
+	for _, prefix := range []string{"tool type ", "tool "} {
+		if openAIVideoReadAfterPrefix(msg, prefix) &&
+			(strings.Contains(msg, "not supported") || strings.Contains(msg, "unsupported") || strings.Contains(msg, "not enabled") || strings.Contains(msg, "disabled")) &&
+			!strings.Contains(msg, "compaction") {
+			return true
+		}
+	}
+	if strings.HasPrefix(trimmedMsg, "不支持") && openAIStringHasExactToken(trimmedMsg, "video_read") {
+		return true
+	}
+	errParam := strings.ToLower(strings.TrimSpace(openAISIWCFirstJSONString(body, "error.param", "response.error.param", "detail.param", "param")))
+	if errCode == "unsupported_tool_type" &&
+		(openAIStringHasExactToken(msg, "video_read") || openAIStringHasExactToken(errParam, "video_read")) &&
+		!strings.Contains(msg, "prompt echoed") {
+		return true
+	}
+	if errCode == "invalid_value" &&
+		(errParam == "tools" || strings.HasPrefix(errParam, "tools[") || strings.HasPrefix(errParam, "tools.")) &&
+		strings.HasPrefix(msg, "invalid value") &&
+		openAIStringHasExactToken(msg, "video_read") {
+		return true
+	}
+	return false
+}
+
 // IsOpenAIClientVideoReadServerOnlyError reports whether an OpenAI upstream
-// HTTP 400 JSON error rejected a client-execution video_read request because
+// HTTP 400/422 JSON error rejected a client-execution video_read request because
 // the upstream only supports the hosted server-side video_read subset (for
 // example, an older sub2api relay prior to upstream PR #9761). Callers MUST
 // gate this strictly on requests carrying OpenAISIWCCapabilityVideoReadClient
 // so invalid server-mode requests (such as stream:true or tool_choice) preserve
 // their validation error without changing account capability state.
 func IsOpenAIClientVideoReadServerOnlyError(statusCode int, body []byte) bool {
-	if statusCode != http.StatusBadRequest || len(body) == 0 || !gjson.ValidBytes(body) {
+	if (statusCode != http.StatusBadRequest && statusCode != http.StatusUnprocessableEntity) || len(body) == 0 || !gjson.ValidBytes(body) {
 		return false
 	}
 	errType := strings.ToLower(strings.TrimSpace(openAISIWCErrorType(body)))
-	if errType != "" && errType != "invalid_request_error" && errType != "bad_request" {
+	if !isOpenAIVideoReadErrorTypeAllowed(errType) {
 		return false
 	}
 	msg := strings.ToLower(strings.TrimSpace(ExtractOpenAISIWCUpstreamErrorMessage(body)))
@@ -1080,6 +1260,17 @@ func newOpenAIUpstreamFailoverError(
 	upstreamMsg string,
 	retryableOnSameAccount bool,
 ) *UpstreamFailoverError {
+	return newOpenAIUpstreamFailoverErrorForContext(context.Background(), statusCode, responseHeaders, responseBody, upstreamMsg, retryableOnSameAccount)
+}
+
+func newOpenAIUpstreamFailoverErrorForContext(
+	ctx context.Context,
+	statusCode int,
+	responseHeaders http.Header,
+	responseBody []byte,
+	upstreamMsg string,
+	retryableOnSameAccount bool,
+) *UpstreamFailoverError {
 	requestScopedCapacity := isOpenAIRequestScopedCapacityShed(upstreamMsg, responseBody)
 	// A supplier sub2api instance that exhausted its request-body memory budget
 	// cannot recover for this request by being retried immediately. Allow account
@@ -1177,7 +1368,7 @@ func newOpenAIUpstreamFailoverError(
 		failoverErr.Stage = GatewayFailureStageRequestCompatibility
 		failoverErr.Scope = GatewayFailureScopeRequest
 		failoverErr.NextAccountAction = NextAccountRetry
-	} else if isOpenAICapabilityMismatchUpstreamError(statusCode, responseBody) {
+	} else if isOpenAICapabilityMismatchUpstreamErrorForContext(ctx, statusCode, responseBody) {
 		failoverErr.RetryableOnSameAccount = false
 		failoverErr.RequestScopedTransient = false
 		failoverErr.Stage = GatewayFailureStageRequestCompatibility
@@ -1232,10 +1423,37 @@ func (s *OpenAIGatewayService) newOpenAIAccountFailoverError(
 	shouldDisable bool,
 	retryableOnSameAccount bool,
 ) *UpstreamFailoverError {
-	return s.newOpenAIAccountFailoverErrorWithClassificationHeaders(account, statusCode, responseHeaders, responseHeaders, responseBody, upstreamMsg, shouldDisable, retryableOnSameAccount)
+	return s.newOpenAIAccountFailoverErrorWithClassificationHeadersForContext(context.Background(), account, statusCode, responseHeaders, responseHeaders, responseBody, upstreamMsg, shouldDisable, retryableOnSameAccount)
+}
+
+func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorForContext(
+	ctx context.Context,
+	account *Account,
+	statusCode int,
+	responseHeaders http.Header,
+	responseBody []byte,
+	upstreamMsg string,
+	shouldDisable bool,
+	retryableOnSameAccount bool,
+) *UpstreamFailoverError {
+	return s.newOpenAIAccountFailoverErrorWithClassificationHeadersForContext(ctx, account, statusCode, responseHeaders, responseHeaders, responseBody, upstreamMsg, shouldDisable, retryableOnSameAccount)
 }
 
 func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHeaders(
+	account *Account,
+	statusCode int,
+	responseHeaders http.Header,
+	classificationHeaders http.Header,
+	responseBody []byte,
+	upstreamMsg string,
+	shouldDisable bool,
+	retryableOnSameAccount bool,
+) *UpstreamFailoverError {
+	return s.newOpenAIAccountFailoverErrorWithClassificationHeadersForContext(context.Background(), account, statusCode, responseHeaders, classificationHeaders, responseBody, upstreamMsg, shouldDisable, retryableOnSameAccount)
+}
+
+func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHeadersForContext(
+	ctx context.Context,
 	account *Account,
 	statusCode int,
 	responseHeaders http.Header,
@@ -1251,7 +1469,8 @@ func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHe
 			oauth429Retry = false
 		}
 	}
-	failoverErr := newOpenAIUpstreamFailoverError(
+	failoverErr := newOpenAIUpstreamFailoverErrorForContext(
+		ctx,
 		statusCode,
 		responseHeaders,
 		responseBody,

@@ -321,6 +321,10 @@ type OpenAIForwardResult struct {
 	// upstream disguises an unsupported-input rejection as HTTP 200
 	// response.incomplete with reason="agent_task_unavailable").
 	EvictStickySession bool
+	// ObservedVideoReadToolCall reports whether the upstream response actually
+	// emitted a native video_metadata_call or video_read_call output item, so a
+	// plain-text HTTP 200 never falsely clears a learned VideoReadClient veto.
+	ObservedVideoReadToolCall bool
 	// ForcedBillingCost replaces the computed usage cost when the provider
 	// rejected the request in a way that must still be charged once (e.g. Grok
 	// safety refusals). Zero means normal usage-based billing.

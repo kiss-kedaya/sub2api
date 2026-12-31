@@ -868,13 +868,14 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		}
 	}
 
-	hasClientVideoReq := pinnedFile == nil &&
+	isClientVideoProtocolReq := pinnedFile == nil &&
 		!upstreamVideoBridgeActive &&
 		!stagedVideoExpanded &&
 		requestPlatform == service.PlatformOpenAI &&
 		!legacyCompact && !nativeV2 &&
-		h.gatewayService.ClientVideoBridgeAllowed() &&
 		service.HasOpenAIClientVideoReadRequest(body)
+	hasClientVideoReadOutput := isClientVideoProtocolReq && service.HasOpenAIClientVideoReadOutputItem(body)
+	hasClientVideoReq := isClientVideoProtocolReq && h.gatewayService.ClientVideoBridgeAllowed()
 	if hasClientVideoReq {
 		canonicalPreClientBody = append([]byte(nil), body...)
 		clientCap := openAIResponsesRequiredCapabilityForRequest(imageIntent, true, requestPlatform)
@@ -1070,6 +1071,12 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			siwcCtx = service.WithOpenAISIWCRequiredCapabilityMask(siwcCtx, service.OpenAISIWCCapabilityAudioVideo)
 		}
 	}
+	if isClientVideoProtocolReq && !clientVideoBridgeActive {
+		// Ensure Round-2+ client video continuation turns (which may omit
+		// tools:[video_read] while replaying video_metadata_call_output or
+		// video_read_call_output) still enforce VideoReadClient routing.
+		siwcCtx = service.WithOpenAISIWCRequiredCapabilityMask(siwcCtx, service.OpenAISIWCCapabilityVideoReadClient)
+	}
 	if clientVideoBridgeActive {
 		siwcCtx = service.WithoutOpenAISIWCCapabilityMask(
 			siwcCtx,
@@ -1101,8 +1108,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		if fe == nil {
 			return false
 		}
-		return service.IsOpenAIUnsupportedVideoReadToolError(fe.StatusCode, fe.ResponseBody) ||
-			(hasClientVideoReq && service.IsOpenAIClientVideoReadServerOnlyError(fe.StatusCode, fe.ResponseBody))
+		return service.IsOpenAIUnsupportedVideoReadToolErrorForContext(c.Request.Context(), fe.StatusCode, fe.ResponseBody)
 	}
 	activateClientVideoBridgeFallback := func() (activated bool, wroteErr bool) {
 		// Check semantic output (ignoring pure SSE keepalive comment heartbeats)
@@ -1486,6 +1492,14 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					}
 				}
 				h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
+			} else if errors.Is(err, service.ErrOpenAIVideoReadUnsupported) {
+				if activated, wroteErr := activateClientVideoBridgeFallback(); activated {
+					continue
+				} else if wroteErr {
+					return
+				}
+				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+				h.handleStreamingAwareErrorWithCode(c, http.StatusBadRequest, "invalid_request_error", "video_read_not_supported", "Unsupported tool type: video_read", streamStarted, false)
 			} else if accountSlotBusySeen {
 				h.handleOpenAIAccountSlotBusyExhausted(c, streamStarted, reqLog)
 			} else if upstreamVideoBridgeActive {
@@ -1693,6 +1707,12 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 			if agenticVideoSession != nil {
 				return h.gatewayService.ForwardAgenticFFmpegVideoBridge(forwardCtx, c, account, agenticVideoSession, fwdBody)
+			}
+			if isClientVideoProtocolReq && !clientVideoBridgeActive {
+				// Ensure Round-2+ client video continuation turns (which may omit
+				// tools:[video_read] while replaying video_metadata_call_output or
+				// video_read_call_output) still enforce VideoReadClient routing.
+				siwcCtx = service.WithOpenAISIWCRequiredCapabilityMask(siwcCtx, service.OpenAISIWCCapabilityVideoReadClient)
 			}
 			if clientVideoBridgeActive {
 				return h.gatewayService.ForwardWithClientVideoBridge(forwardCtx, c, account, fwdBody, clientVideoBridgeInbound)
@@ -1956,7 +1976,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					if pinnedFile != nil {
 						recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 						retainedUsage.settle(openAISettleUsage(result, submitResponsesUsage))
-						if service.IsOpenAIUnsupportedVideoReadToolError(failoverErr.StatusCode, failoverErr.ResponseBody) {
+						if service.IsOpenAIUnsupportedVideoReadToolErrorForContext(c.Request.Context(), failoverErr.StatusCode, failoverErr.ResponseBody) {
 							h.handleStreamingAwareError(
 								c,
 								http.StatusBadRequest,
@@ -2091,7 +2111,14 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				}
 			} else if openAIForwardSucceededForScheduling(result) {
 				h.gatewayService.ObserveCodexQuotaOverdraftScheduleSuccess(c.Request.Context(), account, forwardModel)
-				h.gatewayService.ObserveOpenAISIWCCapabilitySuccess(c.Request.Context(), account)
+				observeCapCtx := c.Request.Context()
+				// A plain-text HTTP 200 on an initial/metadata client video_read turn
+				// without any video_metadata_call/video_read_call does not prove native
+				// client video_read support and must not clear a learned veto.
+				if isClientVideoProtocolReq && !clientVideoBridgeActive && !result.ObservedVideoReadToolCall && !hasClientVideoReadOutput {
+					observeCapCtx = service.WithoutOpenAISIWCCapabilityMask(observeCapCtx, service.OpenAISIWCCapabilityVideoReadClient)
+				}
+				h.gatewayService.ObserveOpenAISIWCCapabilitySuccess(observeCapCtx, account)
 			}
 		} else {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), openAIForwardSucceededForScheduling(result), nil)
@@ -6190,7 +6217,7 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		fallbackCode := "subscription_sharing_unsupported_capability"
 		if service.IsOpenAIUnsupportedAudioInputError(failoverErr.StatusCode, failoverErr.ResponseBody) {
 			fallbackCode = "audio_input_not_supported"
-		} else if service.IsOpenAIUnsupportedVideoReadToolError(failoverErr.StatusCode, failoverErr.ResponseBody) {
+		} else if service.IsOpenAIUnsupportedVideoReadToolErrorForContext(c.Request.Context(), failoverErr.StatusCode, failoverErr.ResponseBody) {
 			fallbackCode = "video_read_not_supported"
 		}
 		if !streamStarted {

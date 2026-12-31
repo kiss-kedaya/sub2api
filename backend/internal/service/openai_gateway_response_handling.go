@@ -182,22 +182,24 @@ type openaiStreamingResult struct {
 	incompleteOutputTokens int
 	// hasFinalOutput is true once a terminal frame reported an authoritative
 	// OutputTokens figure; incomplete-stream estimation preserves it verbatim.
-	hasFinalOutput bool
+	hasFinalOutput            bool
+	observedVideoReadToolCall bool
 }
 
 type openaiNonStreamingResult struct {
 	*OpenAIUsage
-	usage                    *OpenAIUsage
-	responseID               string
-	imageCount               int
-	imageOutputSizes         []string
-	searchCount              int
-	fixedToolBilling         bool
-	nonBillableUpstreamError bool
-	evictStickySession       bool
-	incompleteOutputTokens   int
-	hasFinalOutput           bool
-	balanceAborted           bool
+	usage                     *OpenAIUsage
+	responseID                string
+	imageCount                int
+	imageOutputSizes          []string
+	searchCount               int
+	fixedToolBilling          bool
+	nonBillableUpstreamError  bool
+	evictStickySession        bool
+	incompleteOutputTokens    int
+	hasFinalOutput            bool
+	balanceAborted            bool
+	observedVideoReadToolCall bool
 }
 
 func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, startTime time.Time, originalModel, mappedModel string) (*openaiStreamingResult, error) {
@@ -731,6 +733,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	searchSkipFunctionTools := openAINativeSearchSkipFunctionTools(c)
 	terminalSnapshotOutputTokens := 0
 	invalidDelta := false
+	observedVideoReadToolCall := false
 	resultWithUsage := func() *openaiStreamingResult {
 		applyMSHCacheWriteBucketsToOpenAIUsage(usage, resp.Header)
 		nonBillable := nonBillableUpstreamError || (resp != nil && resp.StatusCode >= http.StatusBadRequest)
@@ -755,18 +758,19 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			}
 		}
 		return &openaiStreamingResult{
-			usage:                    usage,
-			firstTokenMs:             ttft.MillisecondsPtr(),
-			responseID:               responseID,
-			imageCount:               imageCounter.Count(),
-			imageOutputSizes:         imageCounter.Sizes(),
-			searchCount:              searchCounter,
-			nonBillableUpstreamError: nonBillable,
-			evictStickySession:       evictStickySession,
-			clientDisconnect:         clientDisconnected,
-			incompleteStream:         incompleteStream,
-			incompleteOutputTokens:   incompleteOutputTokens,
-			hasFinalOutput:           sawTerminalEvent && terminalEventType != "error" && usage.OutputTokens > 0,
+			usage:                     usage,
+			firstTokenMs:              ttft.MillisecondsPtr(),
+			responseID:                responseID,
+			imageCount:                imageCounter.Count(),
+			imageOutputSizes:          imageCounter.Sizes(),
+			searchCount:               searchCounter,
+			nonBillableUpstreamError:  nonBillable,
+			evictStickySession:        evictStickySession,
+			clientDisconnect:          clientDisconnected,
+			incompleteStream:          incompleteStream,
+			incompleteOutputTokens:    incompleteOutputTokens,
+			hasFinalOutput:            sawTerminalEvent && terminalEventType != "error" && usage.OutputTokens > 0,
+			observedVideoReadToolCall: observedVideoReadToolCall,
 		}
 	}
 	flushPending := func(disconnectMessage string) {
@@ -1181,9 +1185,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 					shouldFailover := false
 					if !cyberHit && !safeguardHit {
 						if eventType == "error" {
-							shouldFailover = openAIStreamErrorEventShouldFailover(dataBytes, failedMessage)
+							shouldFailover = openAIStreamErrorEventShouldFailoverForContext(ctx, dataBytes, failedMessage)
 						} else {
-							shouldFailover = openAIStreamFailedEventShouldFailover(dataBytes, failedMessage)
+							shouldFailover = openAIStreamFailedEventShouldFailoverForContext(ctx, dataBytes, failedMessage)
 						}
 					}
 					if shouldFailover {
@@ -1239,6 +1243,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			}
 			if openAISSEFrameMayContainImageOutput(frame) {
 				imageCounter.AddSSEFrame(frame)
+			}
+			if !observedVideoReadToolCall && responseSSEFrameContainsVideoReadToolCall(eventType, dataBytes) {
+				observedVideoReadToolCall = true
 			}
 			if isNativeSearchBilled && openAISSEFrameMayContainGrokSearch(frame) {
 				if streamSearchSeen == nil {
@@ -3173,14 +3180,15 @@ func (s *OpenAIGatewayService) handleNonStreamingResponseWithOptions(ctx context
 		searchCount = countNativeSearchCallsFromJSONBytes(body, openAINativeSearchSkipFunctionTools(c))
 	}
 	return &openaiNonStreamingResult{
-		OpenAIUsage:              usage,
-		usage:                    usage,
-		responseID:               extractOpenAIResponseIDFromJSONBytes(body),
-		imageCount:               countOpenAIResponseImageOutputsFromJSONBytes(body),
-		imageOutputSizes:         collectOpenAIResponseImageOutputSizesFromJSONBytes(body),
-		searchCount:              searchCount,
-		nonBillableUpstreamError: nonBillableUpstreamError,
-		evictStickySession:       evictStickySession,
+		OpenAIUsage:               usage,
+		usage:                     usage,
+		responseID:                extractOpenAIResponseIDFromJSONBytes(body),
+		imageCount:                countOpenAIResponseImageOutputsFromJSONBytes(body),
+		imageOutputSizes:          collectOpenAIResponseImageOutputSizesFromJSONBytes(body),
+		searchCount:               searchCount,
+		nonBillableUpstreamError:  nonBillableUpstreamError,
+		evictStickySession:        evictStickySession,
+		observedVideoReadToolCall: !nonBillableUpstreamError && responseJSONContainsVideoReadToolCall(body),
 	}, nil
 }
 
@@ -3444,15 +3452,16 @@ func (s *OpenAIGatewayService) handleOpenAISSEToJSONCommonWithOptions(resp *http
 		searchCount = countNativeSearchCallsFromSSEBody(bodyText, openAINativeSearchSkipFunctionTools(c))
 	}
 	return &openaiNonStreamingResult{
-		OpenAIUsage:              usage,
-		usage:                    usage,
-		nonBillableUpstreamError: nonBillableUpstreamError,
-		evictStickySession:       evictStickySession,
-		responseID:               extractOpenAIResponseIDFromJSONBytes(body),
-		imageCount:               countOpenAIImageOutputsFromSSEBody(bodyText),
-		imageOutputSizes:         collectOpenAIImageOutputSizesFromSSEBody(bodyText),
-		searchCount:              searchCount,
-		fixedToolBilling:         fixedToolBilling,
+		OpenAIUsage:               usage,
+		usage:                     usage,
+		nonBillableUpstreamError:  nonBillableUpstreamError,
+		evictStickySession:        evictStickySession,
+		responseID:                extractOpenAIResponseIDFromJSONBytes(body),
+		imageCount:                countOpenAIImageOutputsFromSSEBody(bodyText),
+		imageOutputSizes:          collectOpenAIImageOutputSizesFromSSEBody(bodyText),
+		searchCount:               searchCount,
+		fixedToolBilling:          fixedToolBilling,
+		observedVideoReadToolCall: !nonBillableUpstreamError && (responseJSONContainsVideoReadToolCall(body) || responseSSEBodyContainsVideoReadToolCall([]byte(bodyText))),
 	}, nil
 }
 
