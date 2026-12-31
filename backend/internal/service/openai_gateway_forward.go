@@ -1664,9 +1664,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			}
 			if !isDeepSeekSafetyInputBlocked400(account, billingModel, upstreamModel, resp.StatusCode, respBody) &&
 				!isClaudeSafeguardForAccount(account, resp.StatusCode, respBody, originalModel, billingModel, upstreamModel) &&
-				(s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody) ||
-					(openAISIWCRequiredCapabilitiesFromContext(ctx)&OpenAISIWCCapabilityVideoReadClient != 0 &&
-						IsOpenAIClientVideoReadServerOnlyError(resp.StatusCode, respBody))) {
+				s.shouldFailoverOpenAIUpstreamResponseForContext(ctx, account, resp.StatusCode, upstreamMsg, respBody) {
 				upstreamDetail := ""
 				if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
 					maxBytes := s.cfg.Gateway.LogUpstreamErrorBodyMaxBytes
@@ -1689,7 +1687,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				})
 
 				shouldDisable := s.handleFailoverSideEffects(ctx, resp, account, respBody, upstreamModel)
-				return nil, s.newOpenAIAccountFailoverError(
+				return nil, s.newOpenAIAccountFailoverErrorForContext(
+					ctx,
 					account,
 					resp.StatusCode,
 					resp.Header,
@@ -1739,6 +1738,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		var imageOutputSizes []string
 		nonBillableUpstreamError := false
 		evictStickySession := false
+		observedVideoReadToolCall := false
 		clientDisconnect := false
 		incompleteStream := false
 		buildForwardResult := func() *OpenAIForwardResult {
@@ -1767,6 +1767,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				IncompleteStream:              incompleteStream,
 				NonBillableUpstreamError:      nonBillableUpstreamError,
 				EvictStickySession:            evictStickySession,
+				ObservedVideoReadToolCall:     observedVideoReadToolCall,
 				PolicyRefusalBilled:           usage != nil && usage.Refusal,
 			}
 			if imageCount > 0 {
@@ -1802,6 +1803,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				searchCount = streamResult.searchCount
 				nonBillableUpstreamError = streamResult.nonBillableUpstreamError
 				evictStickySession = streamResult.evictStickySession
+				observedVideoReadToolCall = streamResult.observedVideoReadToolCall
 				clientDisconnect = streamResult.clientDisconnect
 				incompleteStream = streamResult.incompleteStream
 			}
@@ -1829,7 +1831,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					}
 					compactResp, compactBody := openAICompactFallbackErrorResponse(resp, signal)
 					if !isDeepSeekSafetyInputBlocked400(account, billingModel, upstreamModel, compactResp.StatusCode, compactBody) &&
-						s.shouldFailoverOpenAIUpstreamResponse(account, compactResp.StatusCode, signal.message, compactBody) {
+						s.shouldFailoverOpenAIUpstreamResponseForContext(ctx, account, compactResp.StatusCode, signal.message, compactBody) {
 						appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 							ProxyID:            opsUpstreamProxyID(account),
 							ProxyName:          opsUpstreamProxyName(account),
@@ -1842,8 +1844,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 							Message:            signal.message,
 						})
 						shouldDisable := s.handleFailoverSideEffects(ctx, compactResp, account, compactBody, upstreamModel)
-						return nil, s.newOpenAIAccountFailoverError(
-							account, compactResp.StatusCode, compactResp.Header, compactBody, signal.message, shouldDisable,
+						return nil, s.newOpenAIAccountFailoverErrorForContext(
+							ctx, account, compactResp.StatusCode, compactResp.Header, compactBody, signal.message, shouldDisable,
 							!shouldDisable && account.IsPoolMode() && (account.IsPoolModeRetryableStatus(compactResp.StatusCode) || isOpenAITransientProcessingError(compactResp.StatusCode, signal.message, compactBody)),
 						)
 					}
@@ -1938,6 +1940,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			searchCount = nonStreamResult.searchCount
 			nonBillableUpstreamError = nonStreamResult.nonBillableUpstreamError
 			evictStickySession = nonStreamResult.evictStickySession
+			observedVideoReadToolCall = nonStreamResult.observedVideoReadToolCall
 			if deliveryErr == nil && !nonBillableUpstreamError && usage != nil {
 				outputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(body, incompleteProtocolOpenAIResponses), resolveModelMaxOutputTokens(s.billingService, account, upstreamModel, originalModel))
 				fillDeliveredOpenAIOutputAndZeroInputUsageForContext(ctx, usage, 0, body, estimatedInputTokens, hasEstimatedInputTokens, outputCap, incompleteProtocolOpenAIResponses, upstreamModel, originalModel)

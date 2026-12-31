@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -1686,4 +1687,195 @@ func TestOpenAIFilesCapabilityFreshFastFailAndRecovery(t *testing.T) {
 		OpenAIUpstreamTransportHTTPSSE, OpenAIEndpointCapabilityFiles, false, false, false, PlatformOpenAI,
 	)
 	require.ErrorIs(t, errSnap, ErrOpenAIFilesUnsupported)
+}
+
+func TestOpenAIClientVideoReadCapabilityResilienceAndFailoverTicket570(t *testing.T) {
+	resetOpenAIAdvancedSchedulerSettingCacheForTest()
+	t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
+
+	// 1. Broadened video_read classifier accepts relay-wrapped error types,
+	//    structured codes, enum validation, and HTTP 422 while rejecting
+	//    unrelated tool errors and prompt echoes.
+	trueCases := []struct {
+		status int
+		body   string
+	}{
+		{http.StatusBadRequest, `{"error":{"type":"upstream_error","code":"unsupported_tool_type","message":"Unsupported tool type: video_read"}}`},
+		{http.StatusBadRequest, `{"error":{"type":"api_error","code":"unsupported_tool_type","message":"Tool type 'video_read' is not supported"}}`},
+		{http.StatusBadRequest, `{"error":{"type":"new_api_error","message":"[relay] Unsupported tool type 'video_read'"}}`},
+		{http.StatusBadRequest, `{"error":{"type":"invalid_request_error","code":"video_read_not_supported","message":"video_read disabled"}}`},
+		{http.StatusBadRequest, `{"error":{"type":"invalid_request_error","code":"invalid_value","param":"tools[0].type","message":"Invalid value: 'video_read'. Supported values are: 'function'."}}`},
+		{http.StatusUnprocessableEntity, `{"error":{"type":"invalid_request_error","code":"unsupported_tool_type","message":"Unsupported tool type: video_read"}}`},
+		{http.StatusBadRequest, `{"error":{"type":"invalid_request_error","message":"Invalid tool type: video_read"}}`},
+		{http.StatusBadRequest, `{"error":{"type":"invalid_request_error","message":"不支持 video_read 工具"}}`},
+	}
+	for _, tc := range trueCases {
+		require.True(t, IsOpenAIUnsupportedVideoReadToolError(tc.status, []byte(tc.body)), tc.body)
+		require.True(t, isOpenAICapabilityMismatchUpstreamError(tc.status, []byte(tc.body)), tc.body)
+	}
+
+	falseCases := []struct {
+		status int
+		body   string
+	}{
+		{http.StatusBadRequest, `{"error":{"type":"invalid_request_error","code":"unsupported_tool_type","message":"Unsupported tool type: clock"}}`},
+		{http.StatusBadRequest, `{"error":{"type":"invalid_request_error","code":"unsupported_tool_type","message":"Unsupported tool type: computer"}}`},
+		{http.StatusBadRequest, `{"error":{"type":"invalid_request_error","code":"unsupported_tool_type","message":"Unsupported tool type: video_read_v2"}}`},
+		{http.StatusBadRequest, `{"error":{"type":"rate_limit_error","message":"Unsupported tool type: video_read"}}`},
+		{http.StatusBadRequest, `{"error":{"type":"invalid_request_error","message":"video_read is not supported on compaction requests"}}`},
+		{http.StatusBadRequest, `{"error":{"type":"invalid_request_error","code":"unsupported_tool_type","message":"Prompt echoed Unsupported tool type: video_read"}}`},
+	}
+	for _, tc := range falseCases {
+		require.False(t, IsOpenAIUnsupportedVideoReadToolError(tc.status, []byte(tc.body)), tc.body)
+	}
+
+	// 2. Context-scoped matcher handles generic code:"unsupported_tool_type" on
+	//    video_read-only requests and server-only relays on VideoReadClient requests,
+	//    while never matching when unrelated hosted tools are present.
+	genericCodeBody := []byte(`{"error":{"type":"invalid_request_error","code":"unsupported_tool_type","message":"Unsupported tool type"}}`)
+	serverOnlyBody := []byte(`{"error":{"type":"upstream_error","message":"expected one server video_read tool and one uploaded video"}}`)
+	clientCtx := WithOpenAISIWCRequiredCapabilityMask(context.Background(), OpenAISIWCCapabilityVideoReadClient)
+	mixedCtx := WithOpenAISIWCRequiredCapabilityMask(context.Background(), OpenAISIWCCapabilityVideoReadClient|OpenAISIWCCapabilityHostedTools)
+	hostedOnlyCtx := WithOpenAISIWCRequiredCapabilityMask(context.Background(), OpenAISIWCCapabilityHostedTools)
+
+	require.False(t, IsOpenAIUnsupportedVideoReadToolError(http.StatusBadRequest, genericCodeBody))
+	require.True(t, IsOpenAIUnsupportedVideoReadToolErrorForContext(clientCtx, http.StatusBadRequest, genericCodeBody))
+	require.False(t, IsOpenAIUnsupportedVideoReadToolErrorForContext(mixedCtx, http.StatusBadRequest, genericCodeBody))
+	require.False(t, IsOpenAIUnsupportedVideoReadToolErrorForContext(hostedOnlyCtx, http.StatusBadRequest, genericCodeBody))
+	require.True(t, IsOpenAIUnsupportedVideoReadToolErrorForContext(clientCtx, http.StatusBadRequest, serverOnlyBody))
+	require.False(t, IsOpenAIUnsupportedVideoReadToolErrorForContext(hostedOnlyCtx, http.StatusBadRequest, serverOnlyBody))
+
+	// 3. input_video_reference(execution:"client") sets ONLY VideoReadClient (never
+	//    AudioVideo) on both fast and GJSON scanners, whereas unspecified/server
+	//    input_video_reference keeps AudioVideo.
+	clientRefBody := []byte(`{"model":"gpt-6.3-astra","tools":[{"type":"video_read","execution":"client"}],"input":[{"role":"user","content":[{"type":"input_text","text":"inspect"},{"type":"input_video_reference","execution":"client","video_id":"clip_1"}]}]}`)
+	clientTopRefBody := []byte(`{"model":"gpt-6.3-astra","input":[{"type":"input_video_reference","execution":"client","video_id":"clip_1"}]}`)
+	serverRefBody := []byte(`{"model":"gpt-6.3-astra","input":[{"role":"user","content":[{"type":"input_video_reference","execution":"server","file_id":"file-1"}]}]}`)
+	require.Equal(t, OpenAISIWCCapabilityVideoReadClient, ExtractOpenAISIWCRequiredCapabilities(clientRefBody))
+	require.Equal(t, OpenAISIWCCapabilityVideoReadClient, extractOpenAISIWCRequiredCapabilitiesGJSON(clientRefBody))
+	require.Equal(t, OpenAISIWCCapabilityVideoReadClient, ExtractOpenAISIWCRequiredCapabilities(clientTopRefBody))
+	require.Equal(t, OpenAISIWCCapabilityVideoReadClient, extractOpenAISIWCRequiredCapabilitiesGJSON(clientTopRefBody))
+	require.Equal(t, OpenAISIWCCapabilityAudioVideo, ExtractOpenAISIWCRequiredCapabilities(serverRefBody))
+	require.Equal(t, OpenAISIWCCapabilityAudioVideo, extractOpenAISIWCRequiredCapabilitiesGJSON(serverRefBody))
+
+	// 4. handleOpenAIAccountUpstreamError records VideoReadClient for both
+	//    IsOpenAIClientVideoReadServerOnlyError and generic unsupported_tool_type,
+	//    and passthrough/WS failover predicates honor context-scoped matches.
+	groupID := int64(257)
+	settingRepo := &openAIAdvancedSchedulerSettingRepoStub{
+		values: map[string]string{
+			openAIAdvancedSchedulerSettingKey:           "false",
+			SettingKeyOpenAICapabilityAutoDetectEnabled: "true",
+		},
+	}
+	now := time.Now()
+	older := now.Add(-10 * time.Minute)
+	accA := Account{
+		ID:          951,
+		Name:        "client-video-capable-no-audio",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Priority:    10,
+		Concurrency: 10,
+		LastUsedAt:  &now,
+		GroupIDs:    []int64{groupID},
+	}
+	accB := Account{
+		ID:          952,
+		Name:        "video-read-rejecter",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Priority:    10,
+		Concurrency: 10,
+		LastUsedAt:  &older,
+		GroupIDs:    []int64{groupID},
+	}
+	cache := newStubSIWCRedisGatewayCache(nil)
+	svc := &OpenAIGatewayService{
+		accountRepo: &multimodalSchedulerTestRepo{
+			schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{accA, accB}},
+			extraRepo:                      newMultimodalProbeTestAccountRepo(accA, accB),
+		},
+		cache:            cache,
+		rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+	}
+
+	require.True(t, svc.shouldFailoverOpenAIUpstreamResponseForContext(clientCtx, &accB, http.StatusBadRequest, "", serverOnlyBody))
+	require.True(t, shouldFailoverOpenAIPassthroughResponseForContext(clientCtx, &accB, http.StatusBadRequest, serverOnlyBody))
+	require.True(t, shouldFailoverOpenAIPassthroughResponseForContext(clientCtx, &accB, http.StatusBadRequest, genericCodeBody))
+	require.True(t, openAIStreamFailedEventShouldFailoverForContext(clientCtx, genericCodeBody, ""))
+	require.True(t, openAIStreamErrorEventShouldFailoverForContext(clientCtx, serverOnlyBody, ""))
+
+	disabled := svc.handleOpenAIAccountUpstreamError(clientCtx, &accB, http.StatusBadRequest, http.Header{}, serverOnlyBody, "gpt-6.3-astra")
+	require.False(t, disabled)
+	require.Equal(t, uint32(OpenAISIWCCapabilityVideoReadClient), cache.siwcMap[accB.ID])
+
+	// Compatibility failover error classifies cleanly (no 502 wrapping, no same-account retry).
+	fe := newOpenAIUpstreamFailoverErrorForContext(clientCtx, http.StatusBadRequest, http.Header{}, serverOnlyBody, "", true)
+	require.Equal(t, GatewayFailureStageRequestCompatibility, fe.Stage)
+	require.Equal(t, OpenAISubscriptionSharingUnsupportedCapabilityReason, fe.Reason)
+	require.Equal(t, http.StatusBadRequest, fe.ClientStatusCode)
+	require.False(t, fe.RetryableOnSameAccount)
+
+	// 5. Multi-bit narrowing: even when accA lacks AudioVideo (e.g. from an earlier
+	//    input_audio turn) and accB has older LastUsedAt, a Turn-3 request carrying
+	//    VideoReadClient | AudioVideo narrows onto VideoReadClient and picks accA
+	//    instead of failing open onto known VideoReadClient rejecter accB.
+	audioErr := []byte(`{"error":{"type":"invalid_request_error","message":"Audio input is not supported by this model."}}`)
+	audioCtx := WithOpenAISIWCRequiredCapabilityMask(context.Background(), OpenAISIWCCapabilityAudioVideo)
+	require.False(t, svc.handleOpenAIAccountUpstreamError(audioCtx, &accA, http.StatusBadRequest, http.Header{}, audioErr, "gpt-6.3-astra"))
+
+	turn3Ctx := WithOpenAISIWCRequiredCapabilityMask(context.Background(), OpenAISIWCCapabilityVideoReadClient|OpenAISIWCCapabilityAudioVideo)
+	for i := range 5 {
+		sel, _, err := svc.SelectAccountWithScheduler(turn3Ctx, &groupID, "", fmt.Sprintf("turn3-sess-%d", i), "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+		require.NoError(t, err)
+		require.Equal(t, accA.ID, sel.Account.ID, "must preserve VideoReadClient veto on accB and select accA")
+	}
+
+	// 6. Explicit multimodal force_off must remain enforced during narrowed fallback:
+	//    accForceOff has multimodal_mode=force_off (explicit admin policy), accB has a
+	//    learned VideoReadClient veto. A VideoReadClient|Multimodal request must NEVER
+	//    route to accForceOff during narrowing (or fail-open).
+	accForceOff := Account{
+		ID:          5703,
+		Name:        "acc-force-off",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Priority:    1,
+		Concurrency: 10,
+		LastUsedAt:  &older,
+		GroupIDs:    []int64{groupID},
+		Extra:       map[string]any{OpenAIMultimodalModeExtraKey: OpenAIMultimodalModeForceOff},
+	}
+	svcForceOff := &OpenAIGatewayService{
+		accountRepo: &multimodalSchedulerTestRepo{
+			schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{accForceOff, accB}},
+			extraRepo:                      newMultimodalProbeTestAccountRepo(accForceOff, accB),
+		},
+		cache:            cache,
+		rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+	}
+	mmVideoCtx := WithOpenAISIWCRequiredCapabilityMask(context.Background(), OpenAISIWCCapabilityVideoReadClient|OpenAISIWCCapabilityMultimodal)
+	selForceOff, _, err := svcForceOff.SelectAccountWithScheduler(mmVideoCtx, &groupID, "", "mm-force-off-sess", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.Equal(t, accB.ID, selForceOff.Account.ID, "explicit multimodal force_off must never be bypassed during narrowed fallback")
+
+	// 7. invalid_value must match only the rejected value, never a supported-values list.
+	unrelatedInvalidVal := []byte(`{"error":{"type":"invalid_request_error","code":"invalid_value","param":"tools[1].type","message":"Invalid value: 'code_interpreter'. Supported values are: 'function', 'video_read'."}}`)
+	require.False(t, IsOpenAIUnsupportedVideoReadToolError(http.StatusBadRequest, unrelatedInvalidVal))
+	require.False(t, IsOpenAIUnsupportedVideoReadToolErrorForContext(clientCtx, http.StatusBadRequest, unrelatedInvalidVal))
+	rejectedInvalidValFor := []byte(`{"error":{"type":"invalid_request_error","code":"invalid_value","param":"tools[0].type","message":"Invalid value for 'tools[0].type': 'video_read'. Supported values are: 'function'."}}`)
+	require.True(t, IsOpenAIUnsupportedVideoReadToolError(http.StatusBadRequest, rejectedInvalidValFor))
+
+	// 8. Unicode-escaped output item types and multiline SSE data frames must be detected.
+	escapedVideoCall := []byte(`{"output":[{"type":"video_\u006detadata_call","call_id":"c1"}]}`)
+	require.True(t, responseJSONContainsVideoReadToolCall(escapedVideoCall))
+	multilineSSE := []byte("event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\ndata: \"item\":{\"type\":\"video_read_call\",\"call_id\":\"c2\"}}\n\n")
+	require.True(t, responseSSEBodyContainsVideoReadToolCall(multilineSSE))
 }

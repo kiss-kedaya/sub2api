@@ -2881,6 +2881,30 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerSIWCCapabilityFallback(
 		s.allOpenAIConfiguredAccountsFreshAudioVideoUnsupported(ctx, groupID, platform, requestedModel, requiredCapability) {
 		return nil, decision, ErrOpenAIAudioVideoUnsupported
 	}
+	// When a request requires video_read (server or client) alongside secondary
+	// capabilities (such as AudioVideo or Multimodal), relax those secondary
+	// bits first while preserving hard video_read vetoes so known
+	// unsupported_tool_type rejecters are never preferred ahead of a
+	// video_read-capable account on fail-open.
+	if videoBits := reqMask & (OpenAISIWCCapabilityVideoRead | OpenAISIWCCapabilityVideoReadClient); videoBits != 0 && reqMask != videoBits {
+		narrowCtx := s.withFreshOpenAISIWCCapabilityGate(withOpenAISIWCLearnedCapabilityMask(ctx, videoBits))
+		narrowSel, narrowDec, narrowErr := s.selectAccountWithSchedulerBySize(narrowCtx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
+		if narrowErr == nil {
+			return narrowSel, narrowDec, nil
+		}
+		if errors.Is(narrowErr, ErrNoAvailableAccounts) || errors.Is(narrowErr, ErrNoAvailableCompactAccounts) {
+			if videoBits&OpenAISIWCCapabilityVideoRead != 0 &&
+				openAISIWCCapabilityGateAllVetoedByFreshVideoRead(narrowCtx) &&
+				s.allOpenAIConfiguredAccountsFreshVideoReadUnsupported(narrowCtx, groupID, platform, requestedModel, requiredCapability) {
+				return nil, narrowDec, ErrOpenAIVideoReadUnsupported
+			}
+			if videoBits&OpenAISIWCCapabilityVideoReadClient != 0 &&
+				openAISIWCCapabilityGateAllVetoedByFreshVideoReadClient(narrowCtx) &&
+				s.allOpenAIConfiguredAccountsFreshVideoReadClientUnsupported(narrowCtx, groupID, platform, requestedModel, requiredCapability) {
+				return nil, narrowDec, ErrOpenAIVideoReadUnsupported
+			}
+		}
+	}
 	s.logOpenAISIWCCapabilityFailOpen(requestedModel, reqMask)
 	return s.selectAccountWithSchedulerBySize(withOpenAISIWCCapabilityBypass(ctx), groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
 }

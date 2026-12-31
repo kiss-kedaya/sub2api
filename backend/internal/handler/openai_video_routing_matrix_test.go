@@ -792,3 +792,240 @@ func (w *keepaliveSignalGinWriter) Write(p []byte) (int, error) {
 	}
 	return n, err
 }
+
+// TestOpenAIResponsesClientVideoReadFailoverAndStickyAvoidanceTicket570 reproduces
+// Ticket #570 end-to-end: two equal-priority active accounts in the same group
+// where Account A supports native client video_read (even if A previously
+// rejected raw input_audio) and Account B rejects video_read with HTTP 400
+// unsupported_tool_type (relay-wrapped, generic code, or passthrough) or returns
+// a plain-text HTTP 200 without any video tool call.
+func TestOpenAIResponsesClientVideoReadFailoverAndStickyAvoidanceTicket570(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const groupID int64 = 570
+
+	t.Run("failover_from_B_to_A_and_14_subsequent_turns_avoid_B", func(t *testing.T) {
+		now := time.Now()
+		older := now.Add(-15 * time.Minute)
+		accA := makeOpenAIFilesTestAccount(5701, service.AccountTypeAPIKey, groupID, 10, "https://acc-a.example")
+		accA.LastUsedAt = &now // fresher than B so LRU prefers B first before capability learning
+		accB := makeOpenAIFilesTestAccount(5702, service.AccountTypeAPIKey, groupID, 10, "https://acc-b.example")
+		accB.LastUsedAt = &older
+		accB.Extra["openai_passthrough"] = true
+
+		upstream := &filesTestUpstream{
+			handler: func(call filesTestUpstreamCall) (*http.Response, error) {
+				if call.AccountID == accB.ID {
+					// Relay-wrapped unsupported_tool_type 400 that previously bypassed the narrow classifier.
+					return &http.Response{
+						StatusCode: http.StatusBadRequest,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(bytes.NewReader([]byte(`{"error":{"type":"upstream_error","code":"unsupported_tool_type","message":"Tool type 'video_read' is not supported"}}`))),
+					}, nil
+				}
+				// Account A returns official video_metadata_call on Round 1, video_read_call on Round 2.
+				if strings.Contains(string(call.Body), `"video_metadata_call_output"`) {
+					resp := `{"id":"resp_a_r2","object":"response","model":"gpt-6.3-astra","status":"completed","output":[{"id":"vrc_a1","type":"video_read_call","call_id":"call_r1","execution":"client","video_id":"clip_570","start_seconds":0,"end_seconds":2,"modalities":["frames"],"frames":{"fps":1}}],"usage":{"input_tokens":120,"output_tokens":20}}`
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(bytes.NewReader([]byte(resp))),
+					}, nil
+				}
+				resp := `{"id":"resp_a_r1","object":"response","model":"gpt-6.3-astra","status":"completed","output":[{"id":"vmc_a1","type":"video_metadata_call","call_id":"call_m1","execution":"client","video_id":"clip_570"}],"usage":{"input_tokens":80,"output_tokens":15}}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(bytes.NewReader([]byte(resp))),
+				}, nil
+			},
+		}
+
+		h, _, _ := newOpenAIFilesTestHandler(t, []service.Account{accA, accB}, upstream, nil, func(cfg *config.Config) {
+			cfg.Gateway.VideoBridgeEnabled = true
+			cfg.Gateway.VideoBridgeMode = "auto"
+		})
+		// Account A also rejected raw input_audio earlier — must NOT veto Round 1 client video_read!
+		audioErr := []byte(`{"error":{"type":"invalid_request_error","message":"Audio input is not supported by this model."}}`)
+		audioCtx := service.WithOpenAISIWCRequiredCapabilityMask(context.Background(), service.OpenAISIWCCapabilityAudioVideo)
+		h.gatewayService.RecordOpenAISIWCUnsupportedCapability(audioCtx, &accA, http.StatusBadRequest, audioErr)
+
+		userKey := makeFilesTestAPIKey(1, 101, groupID, service.PlatformOpenAI, 50.0, nil, nil)
+		round1Body := func(cacheKey string) []byte {
+			if cacheKey != "" {
+				return []byte(fmt.Sprintf(`{"model":"gpt-6.3-astra","stream":false,"prompt_cache_key":%q,"tools":[{"type":"video_read","execution":"client"}],"input":[{"role":"user","content":[{"type":"input_text","text":"inspect"},{"type":"input_video_reference","execution":"client","video_id":"clip_570"}]}]}`, cacheKey))
+			}
+			return []byte(`{"model":"gpt-6.3-astra","stream":false,"tools":[{"type":"video_read","execution":"client"}],"input":[{"role":"user","content":[{"type":"input_text","text":"inspect"},{"type":"input_video_reference","execution":"client","video_id":"clip_570"}]}]}`)
+		}
+
+		// Cold request: LRU picks B -> B returns 400 unsupported_tool_type -> immediately fails over to A -> HTTP 200!
+		c0, rec0 := newFilesGinContext(http.MethodPost, "/v1/responses", round1Body("sess-cold"), "application/json", userKey, nil)
+		h.Responses(c0)
+		require.Equal(t, http.StatusOK, rec0.Code, rec0.Body.String())
+		require.Equal(t, "video_metadata_call", gjson.GetBytes(rec0.Body.Bytes(), "output.0.type").String())
+		coldCalls := upstream.snapshot()
+		require.Len(t, coldCalls, 2)
+		require.Equal(t, accB.ID, coldCalls[0].AccountID)
+		require.Equal(t, accA.ID, coldCalls[1].AccountID)
+
+		// Next 14 requests (5 with cache key + 6 without cache key + 3 concurrent) must ALL hit A with 0 hits on B!
+		for i := range 5 {
+			c, rec := newFilesGinContext(http.MethodPost, "/v1/responses", round1Body(fmt.Sprintf("cache-key-%d", i)), "application/json", userKey, nil)
+			h.Responses(c)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.Equal(t, "video_metadata_call", gjson.GetBytes(rec.Body.Bytes(), "output.0.type").String())
+		}
+		for range 6 {
+			c, rec := newFilesGinContext(http.MethodPost, "/v1/responses", round1Body(""), "application/json", userKey, nil)
+			h.Responses(c)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.Equal(t, "video_metadata_call", gjson.GetBytes(rec.Body.Bytes(), "output.0.type").String())
+		}
+		var wg sync.WaitGroup
+		for i := range 3 {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				c, rec := newFilesGinContext(http.MethodPost, "/v1/responses", round1Body(fmt.Sprintf("conc-%d", idx)), "application/json", userKey, nil)
+				h.Responses(c)
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			}(i)
+		}
+		wg.Wait()
+
+		// Round-2 continuation without repeating tools[] must also route straight to A with 0 hits on B.
+		round2NoTools := []byte(`{"model":"gpt-6.3-astra","stream":false,"input":[{"type":"video_metadata_call","id":"vmc_a1","call_id":"call_m1","execution":"client","video_id":"clip_570"},{"type":"video_metadata_call_output","call_id":"call_m1","execution":"client","output":{"width":1280,"height":720,"duration_seconds":10,"source_fps":30,"has_audio":false}}]}`)
+		cR2, recR2 := newFilesGinContext(http.MethodPost, "/v1/responses", round2NoTools, "application/json", userKey, nil)
+		h.Responses(cR2)
+		require.Equal(t, http.StatusOK, recR2.Code, recR2.Body.String())
+		require.Equal(t, "video_read_call", gjson.GetBytes(recR2.Body.Bytes(), "output.0.type").String())
+
+		allCalls := upstream.snapshot()
+		bHits := 0
+		aHits := 0
+		for _, call := range allCalls {
+			switch call.AccountID {
+			case accB.ID:
+				bHits++
+			case accA.ID:
+				aHits++
+			}
+		}
+		require.Equal(t, 1, bHits, "Account B must only be probed once on cold start")
+		require.Equal(t, 16, aHits, "All 16 successful turns (cold failover + 14 round1 + 1 round2) must land on Account A")
+	})
+
+	t.Run("plain_text_http_200_does_not_clear_learned_video_read_client_veto", func(t *testing.T) {
+		future := time.Now().Add(5 * time.Minute)
+		accB := makeOpenAIFilesTestAccount(5711, service.AccountTypeAPIKey, groupID, 1, "https://acc-b-plain.example")
+		accA := makeOpenAIFilesTestAccount(5712, service.AccountTypeAPIKey, groupID, 20, "https://acc-a-ok.example")
+		accA.RateLimitResetAt = &future
+
+		var emitRealVideoCall bool
+		upstream := &filesTestUpstream{
+			handler: func(call filesTestUpstreamCall) (*http.Response, error) {
+				if call.AccountID == accB.ID && !emitRealVideoCall {
+					resp := `{"id":"resp_plain","object":"response","model":"gpt-6.3-astra","status":"completed","output":[{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":"Plain text without video call"}]}],"usage":{"input_tokens":50,"output_tokens":10}}`
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(bytes.NewReader([]byte(resp))),
+					}, nil
+				}
+				resp := `{"id":"resp_video_ok","object":"response","model":"gpt-6.3-astra","status":"completed","output":[{"id":"vmc_ok","type":"video_metadata_call","call_id":"call_m1","execution":"client","video_id":"clip_plain"}],"usage":{"input_tokens":50,"output_tokens":15}}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(bytes.NewReader([]byte(resp))),
+				}, nil
+			},
+		}
+		h, repo, _ := newOpenAIFilesTestHandler(t, []service.Account{accB, accA}, upstream, nil, func(cfg *config.Config) {
+			cfg.Gateway.VideoBridgeEnabled = false
+		})
+		videoClientCtx := service.WithOpenAISIWCRequiredCapabilityMask(context.Background(), service.OpenAISIWCCapabilityVideoReadClient)
+		h.gatewayService.RecordOpenAISIWCUnsupportedCapability(videoClientCtx, &accB, http.StatusBadRequest, []byte(`{"error":{"type":"upstream_error","code":"unsupported_tool_type","message":"Unsupported tool type: video_read"}}`))
+
+		userKey := makeFilesTestAPIKey(1, 101, groupID, service.PlatformOpenAI, 50.0, nil, nil)
+		reqBody := []byte(`{"model":"gpt-6.3-astra","stream":false,"tools":[{"type":"video_read","execution":"client"}],"input":[{"role":"user","content":[{"type":"input_text","text":"describe"},{"type":"input_video_reference","execution":"client","video_id":"clip_plain"}]}]}`)
+
+		// Request 1: accA is transiently rate-limited -> scheduler fails open onto accB,
+		// which returns HTTP 200 plain text (no video_metadata_call).
+		c1, rec1 := newFilesGinContext(http.MethodPost, "/v1/responses", reqBody, "application/json", userKey, nil)
+		h.Responses(c1)
+		require.Equal(t, http.StatusOK, rec1.Code, rec1.Body.String())
+		require.Equal(t, accB.ID, upstream.snapshot()[0].AccountID)
+
+		// Now accA recovers: because accB's plain-text HTTP 200 MUST NOT clear its
+		// VideoReadClient veto, Request 2 MUST route to lower-priority accA (not prio-1 accB).
+		repo.accounts[1].RateLimitResetAt = nil
+		c2, rec2 := newFilesGinContext(http.MethodPost, "/v1/responses", reqBody, "application/json", userKey, nil)
+		h.Responses(c2)
+		require.Equal(t, http.StatusOK, rec2.Code, rec2.Body.String())
+		require.Equal(t, accA.ID, upstream.snapshot()[1].AccountID, "plain-text HTTP 200 on B must NOT clear VideoReadClient veto")
+
+		// Conversely, when accB genuinely returns a video_metadata_call on fail-open,
+		// ObservedVideoReadToolCall heals VideoReadClient and subsequent traffic uses prio-1 accB.
+		repo.accounts[1].RateLimitResetAt = &future
+		emitRealVideoCall = true
+		c3, rec3 := newFilesGinContext(http.MethodPost, "/v1/responses", reqBody, "application/json", userKey, nil)
+		h.Responses(c3)
+		require.Equal(t, http.StatusOK, rec3.Code, rec3.Body.String())
+		require.Equal(t, accB.ID, upstream.snapshot()[2].AccountID)
+
+		repo.accounts[1].RateLimitResetAt = nil
+		c4, rec4 := newFilesGinContext(http.MethodPost, "/v1/responses", reqBody, "application/json", userKey, nil)
+		h.Responses(c4)
+		require.Equal(t, http.StatusOK, rec4.Code, rec4.Body.String())
+		require.Equal(t, accB.ID, upstream.snapshot()[3].AccountID, "real video_metadata_call on B must heal VideoReadClient veto")
+	})
+
+	t.Run("all_accounts_reject_relay_wrapped_400_activates_client_video_bridge_and_unrelated_tool_stays_400", func(t *testing.T) {
+		acc1 := makeOpenAIFilesTestAccount(5721, service.AccountTypeAPIKey, groupID, 1, "https://acc5721.example")
+		acc2 := makeOpenAIFilesTestAccount(5722, service.AccountTypeAPIKey, groupID, 2, "https://acc5722.example")
+		upstream := &filesTestUpstream{
+			handler: func(call filesTestUpstreamCall) (*http.Response, error) {
+				if strings.Contains(string(call.Body), `"type":"clock"`) {
+					return &http.Response{
+						StatusCode: http.StatusBadRequest,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(bytes.NewReader([]byte(`{"error":{"type":"invalid_request_error","code":"unsupported_tool_type","message":"Unsupported tool type: clock"}}`))),
+					}, nil
+				}
+				if strings.Contains(string(call.Body), `"type":"video_read"`) {
+					return &http.Response{
+						StatusCode: http.StatusBadRequest,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(bytes.NewReader([]byte(`{"error":{"type":"upstream_error","code":"unsupported_tool_type","message":"Unsupported tool type"}}`))),
+					}, nil
+				}
+				resp := `{"id":"resp_br","object":"response","model":"gpt-6.3-astra","status":"completed","output":[{"id":"fc_m1","type":"function_call","call_id":"call_m1","name":"__sub2_video_metadata","arguments":"{\"video_id\":\"clip_br\"}"}],"usage":{"input_tokens":80,"output_tokens":15}}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(bytes.NewReader([]byte(resp))),
+				}, nil
+			},
+		}
+		h, _, _ := newOpenAIFilesTestHandler(t, []service.Account{acc1, acc2}, upstream, nil, func(cfg *config.Config) {
+			cfg.Gateway.VideoBridgeEnabled = true
+			cfg.Gateway.VideoBridgeMode = "auto"
+		})
+		userKey := makeFilesTestAPIKey(1, 101, groupID, service.PlatformOpenAI, 50.0, nil, nil)
+
+		// 1. Generic unsupported_tool_type on video_read-only request fails over across both accounts and activates ClientVideoBridge!
+		videoReq := []byte(`{"model":"gpt-6.3-astra","stream":false,"tools":[{"type":"video_read","execution":"client"}],"input":[{"role":"user","content":[{"type":"input_text","text":"describe"},{"type":"input_video_reference","execution":"client","video_id":"clip_br"}]}]}`)
+		c1, rec1 := newFilesGinContext(http.MethodPost, "/v1/responses", videoReq, "application/json", userKey, nil)
+		h.Responses(c1)
+		require.Equal(t, http.StatusOK, rec1.Code, rec1.Body.String())
+		require.Equal(t, "video_metadata_call", gjson.GetBytes(rec1.Body.Bytes(), "output.0.type").String())
+		require.NotContains(t, rec1.Body.String(), "__sub2_")
+
+		// 2. Unrelated "Unsupported tool type: clock" returns HTTP 400 directly after 1 attempt (no failover, no bridge).
+		beforeClock := len(upstream.snapshot())
+		clockReq := []byte(`{"model":"gpt-6.3-astra","stream":false,"tools":[{"type":"clock"}],"input":"what time is it?"}`)
+		c2, rec2 := newFilesGinContext(http.MethodPost, "/v1/responses", clockReq, "application/json", userKey, nil)
+		h.Responses(c2)
+		require.Equal(t, http.StatusBadRequest, rec2.Code, rec2.Body.String())
+		require.Equal(t, beforeClock+1, len(upstream.snapshot()), "unrelated tool error must not fail over across accounts")
+	})
+}

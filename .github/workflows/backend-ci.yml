@@ -529,11 +529,18 @@ jobs:
           actual="$(go version | awk '{print $3}')"
           echo "Expected ${expected}, got ${actual}"
           test "$expected" != "go" && test "$actual" = "$expected"
+      - name: Configure lint memory budget
+        run: |
+          mem_kb=$(awk '/^MemTotal:/{print $2; exit}' /proc/meminfo)
+          limit_mib=$(( mem_kb * 75 / 100 / 1024 ))
+          echo "GOMEMLIMIT=${limit_mib}MiB" >> "$GITHUB_ENV"
+          echo "GOGC=25" >> "$GITHUB_ENV"
+          echo "Runner MemTotal=$(( mem_kb / 1024 ))MiB -> GOMEMLIMIT=${limit_mib}MiB, GOGC=25"
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
           version: v2.14.0
-          args: --timeout=30m
+          args: --timeout=30m --concurrency=2
           skip-save-cache: ${{ github.event_name == 'pull_request' }}
           working-directory: backend
 

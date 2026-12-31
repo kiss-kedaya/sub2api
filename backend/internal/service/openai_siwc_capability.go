@@ -242,7 +242,7 @@ func extractOpenAISIWCRequiredCapabilitiesFast(body []byte) (OpenAISIWCCapabilit
 			if !seenInput {
 				seenInput = true
 				if ve > vs && body[vs] == '[' {
-					const inputContentBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal | OpenAISIWCCapabilityAudioVideo
+					const inputContentBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal | OpenAISIWCCapabilityAudioVideo | OpenAISIWCCapabilityVideoReadClient
 					const allInputBits = inputContentBits | OpenAISIWCCapabilityItemReference | OpenAISIWCCapabilityNativeCompaction
 					if !jsonForEachElementSpan(body, vs, ve, func(es, ee int) bool {
 						if mask&allInputBits == allInputBits {
@@ -251,14 +251,19 @@ func extractOpenAISIWCRequiredCapabilitiesFast(body []byte) (OpenAISIWCCapabilit
 						if ee <= es || body[es] != '{' {
 							return true
 						}
-						var typeSpan, contentSpan, outputSpan jsonSpan
-						var hasType, hasContent, hasOutput bool
+						var typeSpan, executionSpan, contentSpan, outputSpan jsonSpan
+						var hasType, hasExecution, hasContent, hasOutput bool
 						if !jsonForEachMemberSpanAllowEscapes(body, es, ee, func(ik string, ivs, ive, _, _ int) bool {
 							switch ik {
 							case "type":
 								if !hasType {
 									hasType = true
 									typeSpan = jsonSpan{start: ivs, end: ive}
+								}
+							case "execution":
+								if !hasExecution {
+									hasExecution = true
+									executionSpan = jsonSpan{start: ivs, end: ive}
 								}
 							case "content":
 								if !hasContent {
@@ -271,7 +276,7 @@ func extractOpenAISIWCRequiredCapabilitiesFast(body []byte) (OpenAISIWCCapabilit
 									outputSpan = jsonSpan{start: ivs, end: ive}
 								}
 							}
-							return !hasType || !hasContent || !hasOutput
+							return !hasType || !hasExecution || !hasContent || !hasOutput
 						}) {
 							walkErr = true
 							return false
@@ -283,6 +288,9 @@ func extractOpenAISIWCRequiredCapabilitiesFast(body []byte) (OpenAISIWCCapabilit
 								mask |= OpenAISIWCCapabilityItemReference
 							case itemType == "compaction_trigger":
 								mask |= OpenAISIWCCapabilityNativeCompaction
+							case itemType == "input_video_reference" && hasExecution && executionSpan.valid() &&
+								siwcLowerTrimJSONValue(body, executionSpan.start, executionSpan.end) == "client":
+								mask |= OpenAISIWCCapabilityVideoReadClient
 							case isOpenAIAudioOrVideoContentPartType(itemType):
 								mask |= OpenAISIWCCapabilityAudioVideo
 							case itemType != "" && !isOpenAISIWCSupportedInputItemType(itemType):
@@ -315,7 +323,7 @@ func extractOpenAISIWCRequiredCapabilitiesFast(body []byte) (OpenAISIWCCapabilit
 		case "messages":
 			if !seenMessages {
 				seenMessages = true
-				const msgContentBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal | OpenAISIWCCapabilityAudioVideo
+				const msgContentBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal | OpenAISIWCCapabilityAudioVideo | OpenAISIWCCapabilityVideoReadClient
 				if mask&msgContentBits != msgContentBits && ve > vs && body[vs] == '[' {
 					if !jsonForEachElementSpan(body, vs, ve, func(es, ee int) bool {
 						if mask&msgContentBits == msgContentBits {
@@ -443,7 +451,7 @@ func openAIContentValueCapabilityMaskSpan(body []byte, start, end, depth int) (O
 	switch body[start] {
 	case '[':
 		var mask OpenAISIWCCapabilityMask
-		const allParts = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal | OpenAISIWCCapabilityAudioVideo
+		const allParts = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal | OpenAISIWCCapabilityAudioVideo | OpenAISIWCCapabilityVideoReadClient
 		walkErr := false
 		ok := jsonForEachElementSpan(body, start, end, func(es, ee int) bool {
 			if mask&allParts == allParts {
@@ -472,8 +480,8 @@ func openAIContentValueCapabilityMaskSpan(body []byte, start, end, depth int) (O
 }
 
 func openAIContentObjectCapabilityMaskSpan(body []byte, objStart, objEnd, depth int) (OpenAISIWCCapabilityMask, bool) {
-	var typeSpan, contentSpan jsonSpan
-	var hasType, hasContent bool
+	var typeSpan, executionSpan, contentSpan jsonSpan
+	var hasType, hasExecution, hasContent bool
 	if !jsonForEachMemberSpanAllowEscapes(body, objStart, objEnd, func(k string, vs, ve, _, _ int) bool {
 		switch k {
 		case "type":
@@ -481,13 +489,18 @@ func openAIContentObjectCapabilityMaskSpan(body []byte, objStart, objEnd, depth 
 				hasType = true
 				typeSpan = jsonSpan{start: vs, end: ve}
 			}
+		case "execution":
+			if !hasExecution {
+				hasExecution = true
+				executionSpan = jsonSpan{start: vs, end: ve}
+			}
 		case "content":
 			if !hasContent {
 				hasContent = true
 				contentSpan = jsonSpan{start: vs, end: ve}
 			}
 		}
-		return !hasType || !hasContent
+		return !hasType || !hasExecution || !hasContent
 	}) {
 		return 0, false
 	}
@@ -496,7 +509,10 @@ func openAIContentObjectCapabilityMaskSpan(body []byte, objStart, objEnd, depth 
 	if hasType && typeSpan.valid() {
 		partType := siwcLowerTrimJSONValue(body, typeSpan.start, typeSpan.end)
 		if partType != "" {
-			if isOpenAIAudioOrVideoContentPartType(partType) {
+			if partType == "input_video_reference" && hasExecution && executionSpan.valid() &&
+				siwcLowerTrimJSONValue(body, executionSpan.start, executionSpan.end) == "client" {
+				mask |= OpenAISIWCCapabilityVideoReadClient
+			} else if isOpenAIAudioOrVideoContentPartType(partType) {
 				mask |= OpenAISIWCCapabilityAudioVideo
 			} else if isOpenAIMultimodalContentPartType(partType) {
 				if isOpenAIAudioOrVideoContentPart(gjson.Parse(jsonView(body[objStart:objEnd]))) {
@@ -513,7 +529,7 @@ func openAIContentObjectCapabilityMaskSpan(body []byte, objStart, objEnd, depth 
 			}
 		}
 	}
-	const allParts = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal | OpenAISIWCCapabilityAudioVideo
+	const allParts = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal | OpenAISIWCCapabilityAudioVideo | OpenAISIWCCapabilityVideoReadClient
 	if mask&allParts != allParts && hasContent && contentSpan.valid() {
 		subMask, subOK := openAIContentValueCapabilityMaskSpan(body, contentSpan.start, contentSpan.end, depth+1)
 		if !subOK {
@@ -586,12 +602,14 @@ func extractOpenAISIWCRequiredCapabilitiesGJSON(body []byte) OpenAISIWCCapabilit
 					mask |= OpenAISIWCCapabilityItemReference
 				case itemType == "compaction_trigger":
 					mask |= OpenAISIWCCapabilityNativeCompaction
+				case itemType == "input_video_reference" && strings.EqualFold(strings.TrimSpace(item.Get("execution").String()), "client"):
+					mask |= OpenAISIWCCapabilityVideoReadClient
 				case isOpenAIAudioOrVideoContentPartType(itemType):
 					mask |= OpenAISIWCCapabilityAudioVideo
 				case itemType != "" && !isOpenAISIWCSupportedInputItemType(itemType):
 					mask |= OpenAISIWCCapabilityUnsupportedInput
 				}
-				const inputContentBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal | OpenAISIWCCapabilityAudioVideo
+				const inputContentBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal | OpenAISIWCCapabilityAudioVideo | OpenAISIWCCapabilityVideoReadClient
 				if mask&inputContentBits != inputContentBits {
 					if content := item.Get("content"); content.Exists() {
 						mask |= openAIContentValueCapabilityMask(content, 0)
@@ -602,13 +620,13 @@ func extractOpenAISIWCRequiredCapabilitiesGJSON(body []byte) OpenAISIWCCapabilit
 						mask |= openAIContentValueCapabilityMask(output, 0)
 					}
 				}
-				const allInputBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityItemReference | OpenAISIWCCapabilityMultimodal | OpenAISIWCCapabilityAudioVideo | OpenAISIWCCapabilityNativeCompaction
+				const allInputBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityItemReference | OpenAISIWCCapabilityMultimodal | OpenAISIWCCapabilityAudioVideo | OpenAISIWCCapabilityNativeCompaction | OpenAISIWCCapabilityVideoReadClient
 				return mask&allInputBits != allInputBits
 			})
 		}
 	}
 
-	const msgContentBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal | OpenAISIWCCapabilityAudioVideo
+	const msgContentBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal | OpenAISIWCCapabilityAudioVideo | OpenAISIWCCapabilityVideoReadClient
 	if mask&msgContentBits != msgContentBits && bytes.Contains(body, []byte(`"messages"`)) && bytes.Contains(body, []byte(`"type"`)) {
 		if messages := gjson.Get(bodyView, "messages"); messages.IsArray() {
 			messages.ForEach(func(_, msg gjson.Result) bool {
@@ -789,6 +807,9 @@ func isOpenAIAudioOrVideoContentPartType(lowerType string) bool {
 }
 
 func openAIContentPartCapabilityMask(partType string, part gjson.Result) OpenAISIWCCapabilityMask {
+	if partType == "input_video_reference" && strings.EqualFold(strings.TrimSpace(part.Get("execution").String()), "client") {
+		return OpenAISIWCCapabilityVideoReadClient
+	}
 	if isOpenAIAudioOrVideoContentPartType(partType) {
 		return OpenAISIWCCapabilityAudioVideo
 	}
@@ -914,7 +935,7 @@ func openAIContentArrayCapabilityMask(content gjson.Result, depth int) OpenAISIW
 		return 0
 	}
 	var mask OpenAISIWCCapabilityMask
-	const allParts = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal | OpenAISIWCCapabilityAudioVideo
+	const allParts = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal | OpenAISIWCCapabilityAudioVideo | OpenAISIWCCapabilityVideoReadClient
 	content.ForEach(func(_, part gjson.Result) bool {
 		partType := strings.ToLower(strings.TrimSpace(part.Get("type").String()))
 		mask |= openAIContentPartCapabilityMask(partType, part)
@@ -1033,6 +1054,11 @@ func isOpenAICapabilityMismatchUpstreamError(statusCode int, body []byte) bool {
 		isOpenAIUnsupportedAudioInputError(statusCode, body)
 }
 
+func isOpenAICapabilityMismatchUpstreamErrorForContext(ctx context.Context, statusCode int, body []byte) bool {
+	return isOpenAICapabilityMismatchUpstreamError(statusCode, body) ||
+		isOpenAIUnsupportedVideoReadToolErrorForContext(ctx, statusCode, body)
+}
+
 func inferredOpenAIVideoReadCapabilityBits(reqMask OpenAISIWCCapabilityMask) OpenAISIWCCapabilityMask {
 	if bits := reqMask & (OpenAISIWCCapabilityVideoRead | OpenAISIWCCapabilityVideoReadClient); bits != 0 {
 		return bits
@@ -1054,7 +1080,10 @@ func inferOpenAISIWCUnsupportedCapabilities(reqMask OpenAISIWCCapabilityMask, re
 	// marks only the requested video_read execution mode bit (server vs client)
 	// so server rejections never poison client-side video_read, and neither
 	// blocks other hosted tools or multimodal inputs on the same upstream.
-	if isOpenAIUnsupportedVideoReadToolError(http.StatusBadRequest, responseBody) &&
+	if (isOpenAIUnsupportedVideoReadToolError(http.StatusBadRequest, responseBody) ||
+		(reqMask&(OpenAISIWCCapabilityVideoRead|OpenAISIWCCapabilityVideoReadClient) != 0 &&
+			reqMask&OpenAISIWCCapabilityHostedTools == 0 &&
+			isOpenAIGenericUnsupportedToolTypeError(http.StatusBadRequest, responseBody))) &&
 		!openAIStructuredUpstreamErrorCodeMatches(responseBody, "subscription_sharing_unsupported_capability") &&
 		!openAIStructuredUpstreamErrorCodeMatches(responseBody, "codex_unsupported_capability") {
 		return inferredOpenAIVideoReadCapabilityBits(reqMask)
@@ -1421,6 +1450,27 @@ func withoutOpenAISIWCCapabilityMask(ctx context.Context, dropMask OpenAISIWCCap
 		nextCtx = context.WithValue(nextCtx, openAISIWCCapabilityGateCtxKey{}, gate)
 	}
 	return nextCtx
+}
+
+type openAISIWCLearnedCapabilityMaskCtxKey struct{}
+
+// withOpenAISIWCLearnedCapabilityMask restricts learned capability vetoes
+// (auto-detected unsupported masks and probed multimodal support) to
+// learnedMask while preserving the full required capability mask so explicit
+// operator policies such as multimodal force_off remain strictly enforced.
+func withOpenAISIWCLearnedCapabilityMask(ctx context.Context, learnedMask OpenAISIWCCapabilityMask) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, openAISIWCLearnedCapabilityMaskCtxKey{}, learnedMask)
+}
+
+func openAISIWCLearnedCapabilityMaskFromContext(ctx context.Context) OpenAISIWCCapabilityMask {
+	if ctx == nil {
+		return 0
+	}
+	mask, _ := ctx.Value(openAISIWCLearnedCapabilityMaskCtxKey{}).(OpenAISIWCCapabilityMask)
+	return mask
 }
 
 func withOpenAISIWCCapabilityBypass(ctx context.Context) context.Context {
@@ -1925,9 +1975,7 @@ func (s *OpenAIGatewayService) RecordOpenAISIWCUnsupportedCapability(ctx context
 		return
 	}
 	reqMask := openAISIWCRequiredCapabilitiesFromContext(ctx)
-	clientServerOnly := reqMask&OpenAISIWCCapabilityVideoReadClient != 0 &&
-		IsOpenAIClientVideoReadServerOnlyError(statusCode, responseBody)
-	if !isOpenAICapabilityMismatchUpstreamError(statusCode, responseBody) && !clientServerOnly {
+	if !isOpenAICapabilityMismatchUpstreamErrorForContext(ctx, statusCode, responseBody) {
 		return
 	}
 	detected := inferOpenAISIWCUnsupportedCapabilities(reqMask, responseBody)
@@ -2418,16 +2466,21 @@ func (s *OpenAIGatewayService) openAISIWCCapabilityVetoReason(ctx context.Contex
 	}
 
 	effectiveReqMask := reqMask
+	if learnedMask := openAISIWCLearnedCapabilityMaskFromContext(ctx); learnedMask != 0 {
+		effectiveReqMask &= learnedMask
+	}
 	if reqMask&OpenAISIWCCapabilityMultimodal != 0 {
 		switch account.GetOpenAIMultimodalMode() {
 		case OpenAIMultimodalModeForceOff:
 			// Explicit operator force_off always vetoes multimodal routing
-			// and is never relaxed by auto-detect fail-open bypass.
+			// and is never relaxed by auto-detect fail-open or narrowed fallback.
 			return true, openAISIWCCapabilityVetoReasonName
 		case OpenAIMultimodalModeForceOn:
 			effectiveReqMask &^= OpenAISIWCCapabilityMultimodal
 		default:
-			if !openAISIWCCapabilityBypassed(ctx) && s.isOpenAICapabilityAutoDetectEnabled(ctx) {
+			if effectiveReqMask&OpenAISIWCCapabilityMultimodal != 0 &&
+				!openAISIWCCapabilityBypassed(ctx) &&
+				s.isOpenAICapabilityAutoDetectEnabled(ctx) {
 				if supported, known := account.OpenAIMultimodalSupportKnown(); known && !supported {
 					markOpenAISIWCCapabilityGateVetoed(ctx, 0)
 					return true, openAISIWCCapabilityVetoReasonName

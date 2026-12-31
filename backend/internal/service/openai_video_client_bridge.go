@@ -222,6 +222,114 @@ func isClientVideoBridgeInternalToolName(name string) bool {
 	return name == openAIVideoClientMetadataToolName || name == openAIVideoClientReadToolName
 }
 
+// HasOpenAIClientVideoReadOutputItem reports whether an inbound Responses JSON
+// payload already carries a video_read_call_output continuation item (meaning
+// the client has already delivered sampled frames/audio, so a plain assistant
+// text response is a legitimate final answer).
+func HasOpenAIClientVideoReadOutputItem(body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	if !HasJSONIdentifierUnicodeEscape(body) && !bytesContainsASCIIFold(body, "video_read_call_output") {
+		return false
+	}
+	normalized, err := normalizeVideoBridgeJSONBody(body)
+	if err != nil {
+		return false
+	}
+	input := gjson.GetBytes(normalized, "input")
+	if !input.IsArray() {
+		return false
+	}
+	found := false
+	input.ForEach(func(_, item gjson.Result) bool {
+		if item.IsObject() && strings.EqualFold(strings.TrimSpace(item.Get("type").String()), "video_read_call_output") {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+func isVideoReadOutputItemType(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "video_metadata_call", "video_read_call":
+		return true
+	default:
+		return false
+	}
+}
+
+func bytesMayContainVideoReadToolCall(body []byte) bool {
+	return len(body) > 0 &&
+		(HasJSONIdentifierUnicodeEscape(body) ||
+			bytesContainsASCIIFold(body, "video_metadata_call") ||
+			bytesContainsASCIIFold(body, "video_read_call"))
+}
+
+func responseJSONContainsVideoReadToolCall(body []byte) bool {
+	if !bytesMayContainVideoReadToolCall(body) || !gjson.ValidBytes(body) {
+		return false
+	}
+	if HasJSONIdentifierUnicodeEscape(body) {
+		normalized, err := normalizeVideoBridgeJSONBody(body)
+		if err != nil {
+			return false
+		}
+		body = normalized
+	}
+	checkOutput := func(output gjson.Result) bool {
+		if !output.IsArray() {
+			return false
+		}
+		found := false
+		output.ForEach(func(_, item gjson.Result) bool {
+			if item.IsObject() && isVideoReadOutputItemType(item.Get("type").String()) {
+				found = true
+				return false
+			}
+			return true
+		})
+		return found
+	}
+	if checkOutput(gjson.GetBytes(body, "output")) {
+		return true
+	}
+	if checkOutput(gjson.GetBytes(body, "response.output")) {
+		return true
+	}
+	if item := gjson.GetBytes(body, "item"); item.IsObject() && isVideoReadOutputItemType(item.Get("type").String()) {
+		return true
+	}
+	return false
+}
+
+func responseSSEFrameContainsVideoReadToolCall(eventType string, data []byte) bool {
+	if !bytesMayContainVideoReadToolCall(data) {
+		return false
+	}
+	switch eventType {
+	case "response.output_item.added", "response.output_item.done", "response.completed", "response.done", "response.incomplete", "":
+		return responseJSONContainsVideoReadToolCall(data)
+	default:
+		return false
+	}
+}
+
+func responseSSEBodyContainsVideoReadToolCall(body []byte) bool {
+	if !bytesMayContainVideoReadToolCall(body) {
+		return false
+	}
+	found := false
+	forEachOpenAISSEFrame(string(body), func(_ string, data []byte) {
+		if !found && responseJSONContainsVideoReadToolCall(data) {
+			found = true
+		}
+	})
+	return found
+}
+
 // TranslateInboundClientVideoReadRequest converts an OpenAI Responses request
 // using execution:"client" video_read into standard function tools
 // (__sub2_video_metadata / __sub2_video_read), standard function_call /

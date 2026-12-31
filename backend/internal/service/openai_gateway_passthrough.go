@@ -630,6 +630,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	var imageOutputSizes []string
 	nonBillableUpstreamError := false
 	evictStickySession := false
+	observedVideoReadToolCall := false
 	clientDisconnect := false
 	incompleteStream := false
 	var serviceTier *string
@@ -679,6 +680,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			IncompleteStream:              incompleteStream,
 			NonBillableUpstreamError:      nonBillableUpstreamError,
 			EvictStickySession:            evictStickySession,
+			ObservedVideoReadToolCall:     observedVideoReadToolCall,
 			PolicyRefusalBilled:           usage != nil && usage.Refusal,
 		}
 		if imageCount > 0 {
@@ -880,7 +882,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			// 透传模式默认保持原样代理；容量错误以及 API-key 上游的瞬时
 			// 5xx 应先触发多账号 failover，且此时尚未写入下游响应。
 			// probeBody 已在上方任务探测时读取过一次，直接复用避免重复读取。
-			if shouldFailoverOpenAIPassthroughResponse(account, resp.StatusCode, probeBody, reqModel, upstreamPassthroughModel) {
+			if shouldFailoverOpenAIPassthroughResponseForContext(ctx, account, resp.StatusCode, probeBody, reqModel, upstreamPassthroughModel) {
 				return nil, s.handleFailoverErrorResponsePassthrough(ctx, resp, c, account, body, probeBody)
 			}
 			stashDeepSeekSafetyRequestMeta(c, deepSeekSafetyRequestMeta{
@@ -946,7 +948,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				if signal, ok := asOpenAICompactFallbackSignal(handleErr); ok {
 					_ = resp.Body.Close()
 					compactResp, compactBody := openAICompactFallbackErrorResponse(resp, signal)
-					if shouldFailoverOpenAIPassthroughResponse(account, compactResp.StatusCode, compactBody, reqModel, upstreamPassthroughModel) {
+					if shouldFailoverOpenAIPassthroughResponseForContext(ctx, account, compactResp.StatusCode, compactBody, reqModel, upstreamPassthroughModel) {
 						return nil, s.handleFailoverErrorResponsePassthrough(ctx, compactResp, c, account, body, compactBody)
 					}
 					stashDeepSeekSafetyRequestMeta(c, deepSeekSafetyRequestMeta{
@@ -973,6 +975,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 					searchCount = result.searchCount
 					nonBillableUpstreamError = result.nonBillableUpstreamError
 					evictStickySession = result.evictStickySession
+					observedVideoReadToolCall = result.observedVideoReadToolCall
 					clientDisconnect = result.clientDisconnect
 					incompleteStream = result.incompleteStream
 				}
@@ -995,6 +998,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			searchCount = result.searchCount
 			nonBillableUpstreamError = result.nonBillableUpstreamError
 			evictStickySession = result.evictStickySession
+			observedVideoReadToolCall = result.observedVideoReadToolCall
 			clientDisconnect = result.clientDisconnect
 			incompleteStream = result.incompleteStream
 			if !nonBillableUpstreamError && usage != nil {
@@ -1059,7 +1063,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				if signal, ok := asOpenAICompactFallbackSignal(handleErr); ok {
 					_ = resp.Body.Close()
 					compactResp, compactBody := openAICompactFallbackErrorResponse(resp, signal)
-					if shouldFailoverOpenAIPassthroughResponse(account, compactResp.StatusCode, compactBody, reqModel, upstreamPassthroughModel) {
+					if shouldFailoverOpenAIPassthroughResponseForContext(ctx, account, compactResp.StatusCode, compactBody, reqModel, upstreamPassthroughModel) {
 						return nil, s.handleFailoverErrorResponsePassthrough(ctx, compactResp, c, account, body, compactBody)
 					}
 					stashDeepSeekSafetyRequestMeta(c, deepSeekSafetyRequestMeta{
@@ -1093,6 +1097,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			fixedToolBilling = result.fixedToolBilling
 			nonBillableUpstreamError = result.nonBillableUpstreamError
 			evictStickySession = result.evictStickySession
+			observedVideoReadToolCall = result.observedVideoReadToolCall
 			if !nonBillableUpstreamError && usage != nil {
 				outputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(body, incompleteProtocolOpenAIResponses), resolveModelMaxOutputTokens(s.billingService, account, upstreamPassthroughModel, reqModel))
 				fillDeliveredOpenAIOutputAndZeroInputUsageForContext(ctx, usage, 0, body, estimatedInputTokens, hasEstimatedInputTokens, outputCap, incompleteProtocolOpenAIResponses, upstreamPassthroughModel, reqModel)
@@ -1390,6 +1395,10 @@ func stripOpenAILegacyResponsesBeta(headers http.Header) {
 }
 
 func shouldFailoverOpenAIPassthroughResponse(account *Account, statusCode int, responseBody []byte, models ...string) bool {
+	return shouldFailoverOpenAIPassthroughResponseForContext(context.Background(), account, statusCode, responseBody, models...)
+}
+
+func shouldFailoverOpenAIPassthroughResponseForContext(ctx context.Context, account *Account, statusCode int, responseBody []byte, models ...string) bool {
 	if account.IsCopilotSDKEnabled() {
 		return false
 	}
@@ -1419,7 +1428,7 @@ func shouldFailoverOpenAIPassthroughResponse(account *Account, statusCode int, r
 		return false
 	}
 	if (account == nil || account.Platform != PlatformGrok) &&
-		(isOpenAICapabilityMismatchUpstreamError(statusCode, responseBody) ||
+		(isOpenAICapabilityMismatchUpstreamErrorForContext(ctx, statusCode, responseBody) ||
 			isOpenAISIWCSearchIncompleteError(statusCode, responseBody) ||
 			isOpenAICodexUpstreamRelayRouteError(statusCode, responseBody)) {
 		return true
@@ -1588,7 +1597,8 @@ func (s *OpenAIGatewayService) handleFailoverErrorResponsePassthrough(
 		Detail:               upstreamDetail,
 		UpstreamResponseBody: upstreamDetail,
 	})
-	return s.newOpenAIAccountFailoverError(
+	return s.newOpenAIAccountFailoverErrorForContext(
+		ctx,
 		account,
 		resp.StatusCode,
 		resp.Header,
@@ -1795,22 +1805,24 @@ type openaiStreamingResultPassthrough struct {
 	incompleteOutputTokens int
 	// hasFinalOutput is true once a terminal frame reported an authoritative
 	// OutputTokens figure; incomplete-stream estimation preserves it verbatim.
-	hasFinalOutput bool
+	hasFinalOutput            bool
+	observedVideoReadToolCall bool
 }
 
 type openaiNonStreamingResultPassthrough struct {
 	*OpenAIUsage
-	usage                    *OpenAIUsage
-	responseID               string
-	imageCount               int
-	imageOutputSizes         []string
-	searchCount              int
-	fixedToolBilling         bool
-	nonBillableUpstreamError bool
-	evictStickySession       bool
-	incompleteOutputTokens   int
-	hasFinalOutput           bool
-	balanceAborted           bool
+	usage                     *OpenAIUsage
+	responseID                string
+	imageCount                int
+	imageOutputSizes          []string
+	searchCount               int
+	fixedToolBilling          bool
+	nonBillableUpstreamError  bool
+	evictStickySession        bool
+	incompleteOutputTokens    int
+	hasFinalOutput            bool
+	balanceAborted            bool
+	observedVideoReadToolCall bool
 }
 
 const openAIStreamKeepaliveBytesKey = "openai_stream_keepalive_bytes"
@@ -2771,6 +2783,10 @@ func rewriteOpenAIStreamFailedErrorMessage(payload []byte, message string) ([]by
 }
 
 func openAIStreamFailedEventShouldFailover(payload []byte, message string) bool {
+	return openAIStreamFailedEventShouldFailoverForContext(context.Background(), payload, message)
+}
+
+func openAIStreamFailedEventShouldFailoverForContext(ctx context.Context, payload []byte, message string) bool {
 	if hit, _, _ := detectOpenAICyberPolicy(payload); hit {
 		return false
 	}
@@ -2788,7 +2804,7 @@ func openAIStreamFailedEventShouldFailover(payload []byte, message string) bool 
 	if isOpenAIUpstreamAccessStateError(message, payload) || isOpenAIStrongSessionRequiredError(payload) {
 		return true
 	}
-	if isOpenAICapabilityMismatchUpstreamError(http.StatusBadRequest, payload) ||
+	if isOpenAICapabilityMismatchUpstreamErrorForContext(ctx, http.StatusBadRequest, payload) ||
 		isOpenAICodexUpstreamRelayRouteError(http.StatusBadRequest, payload) {
 		return true
 	}
@@ -2838,6 +2854,10 @@ func openAIStreamFailedEventShouldFailover(payload []byte, message string) bool 
 }
 
 func openAIStreamErrorEventShouldFailover(payload []byte, message string) bool {
+	return openAIStreamErrorEventShouldFailoverForContext(context.Background(), payload, message)
+}
+
+func openAIStreamErrorEventShouldFailoverForContext(ctx context.Context, payload []byte, message string) bool {
 	if hit, _, _ := detectOpenAICyberPolicy(payload); hit {
 		return false
 	}
@@ -2852,7 +2872,7 @@ func openAIStreamErrorEventShouldFailover(payload []byte, message string) bool {
 	if isOpenAIUpstreamAccessStateError(message, payload) || isOpenAIStrongSessionRequiredError(payload) {
 		return true
 	}
-	if isOpenAICapabilityMismatchUpstreamError(http.StatusBadRequest, payload) ||
+	if isOpenAICapabilityMismatchUpstreamErrorForContext(ctx, http.StatusBadRequest, payload) ||
 		isOpenAICodexUpstreamRelayRouteError(http.StatusBadRequest, payload) {
 		return true
 	}
@@ -2915,11 +2935,11 @@ func (s *OpenAIGatewayService) handleOpenAIStreamTerminalAccountSideEffects(
 		return statusCode, false
 	}
 	if account != nil && account.Platform == PlatformOpenAI {
-		if isOpenAICapabilityMismatchUpstreamError(http.StatusBadRequest, payload) {
-			ctx := context.Background()
-			if c != nil && c.Request != nil {
-				ctx = c.Request.Context()
-			}
+		ctx := context.Background()
+		if c != nil && c.Request != nil {
+			ctx = c.Request.Context()
+		}
+		if isOpenAICapabilityMismatchUpstreamErrorForContext(ctx, http.StatusBadRequest, payload) {
 			s.RecordOpenAISIWCUnsupportedCapability(ctx, account, http.StatusBadRequest, payload)
 			return http.StatusBadRequest, false
 		}
@@ -3103,7 +3123,11 @@ func (s *OpenAIGatewayService) newOpenAIStreamFailoverErrorWithModel(
 	if statusCode == http.StatusTooManyRequests {
 		classificationHeaders = nil
 	}
-	failoverErr := s.newOpenAIAccountFailoverErrorWithClassificationHeaders(account, statusCode, headers, classificationHeaders, payload, message, shouldDisable, retryableOnSameAccount)
+	reqCtx := context.Background()
+	if c != nil && c.Request != nil {
+		reqCtx = c.Request.Context()
+	}
+	failoverErr := s.newOpenAIAccountFailoverErrorWithClassificationHeadersForContext(reqCtx, account, statusCode, headers, classificationHeaders, payload, message, shouldDisable, retryableOnSameAccount)
 	failoverErr.streamUsageLimitReached = isOpenAIUsageLimitReachedError(payload)
 	if failoverErr.IsCredentialFailure() ||
 		failoverErr.RequestScopedTransient ||
@@ -3161,9 +3185,13 @@ func (s *OpenAIGatewayService) nonStreamingTerminalFailureFailover(
 	if account == nil || IsResponseCommitted(c) {
 		return nil
 	}
-	shouldFailover := openAIStreamFailedEventShouldFailover(payload, message)
+	reqCtx := context.Background()
+	if c != nil && c.Request != nil {
+		reqCtx = c.Request.Context()
+	}
+	shouldFailover := openAIStreamFailedEventShouldFailoverForContext(reqCtx, payload, message)
 	if terminalType == "error" {
-		shouldFailover = openAIStreamErrorEventShouldFailover(payload, message)
+		shouldFailover = openAIStreamErrorEventShouldFailoverForContext(reqCtx, payload, message)
 	}
 	if !shouldFailover {
 		return nil
@@ -3344,6 +3372,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithIntervals(
 	responseFailedPending := false
 	nonBillableUpstreamError := false
 	evictStickySession := false
+	observedVideoReadToolCall := false
 	var bareErrorPayload []byte
 	bareErrorAccountSideEffectsPending := false
 	upstreamRequestID := ResolveOpsUpstreamRequestIDFromHeaders(account, resp.Header)
@@ -3566,18 +3595,19 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithIntervals(
 			}
 		}
 		return &openaiStreamingResultPassthrough{
-			usage:                    usage,
-			firstTokenMs:             ttft.MillisecondsPtr(),
-			responseID:               responseID,
-			imageCount:               imageCounter.Count(),
-			imageOutputSizes:         imageCounter.Sizes(),
-			searchCount:              searchCounter,
-			nonBillableUpstreamError: nonBillable,
-			evictStickySession:       evictStickySession,
-			clientDisconnect:         clientDisconnected,
-			incompleteStream:         incompleteStream,
-			incompleteOutputTokens:   incompleteOutputTokens,
-			hasFinalOutput:           (sawTerminalEvent && !sawFailedEvent || sawDone) && usage.OutputTokens > 0,
+			usage:                     usage,
+			firstTokenMs:              ttft.MillisecondsPtr(),
+			responseID:                responseID,
+			imageCount:                imageCounter.Count(),
+			imageOutputSizes:          imageCounter.Sizes(),
+			searchCount:               searchCounter,
+			nonBillableUpstreamError:  nonBillable,
+			evictStickySession:        evictStickySession,
+			clientDisconnect:          clientDisconnected,
+			incompleteStream:          incompleteStream,
+			incompleteOutputTokens:    incompleteOutputTokens,
+			hasFinalOutput:            (sawTerminalEvent && !sawFailedEvent || sawDone) && usage.OutputTokens > 0,
+			observedVideoReadToolCall: observedVideoReadToolCall,
 		}
 	}
 
@@ -3798,9 +3828,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithIntervals(
 					shouldFailover := false
 					if !cyberHit && !safeguardHit {
 						if eventType == "error" {
-							shouldFailover = openAIStreamErrorEventShouldFailover(dataBytes, failedMessage)
+							shouldFailover = openAIStreamErrorEventShouldFailoverForContext(ctx, dataBytes, failedMessage)
 						} else {
-							shouldFailover = openAIStreamFailedEventShouldFailover(dataBytes, failedMessage)
+							shouldFailover = openAIStreamFailedEventShouldFailoverForContext(ctx, dataBytes, failedMessage)
 						}
 					}
 					if shouldFailover {
@@ -3876,6 +3906,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithIntervals(
 			}
 			if openAISSEFrameMayContainImageOutput(frame) {
 				imageCounter.AddSSEFrame(frame)
+			}
+			if !observedVideoReadToolCall && responseSSEFrameContainsVideoReadToolCall(eventType, dataBytes) {
+				observedVideoReadToolCall = true
 			}
 			if normalizedData, normalized := normalizeFractionalCreatedAtForClient(dataBytes); normalized {
 				dataBytes = normalizedData
@@ -4579,15 +4612,16 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 		searchCount = countNativeSearchCallsFromJSONBytes(body, openAINativeSearchSkipFunctionTools(c))
 	}
 	return &openaiNonStreamingResultPassthrough{
-		OpenAIUsage:              usage,
-		usage:                    usage,
-		nonBillableUpstreamError: nonBillableUpstreamError,
-		evictStickySession:       evictStickySession,
-		responseID:               extractOpenAIResponseIDFromJSONBytes(body),
-		imageCount:               countOpenAIResponseImageOutputsFromJSONBytes(body),
-		imageOutputSizes:         collectOpenAIResponseImageOutputSizesFromJSONBytes(body),
-		searchCount:              searchCount,
-		fixedToolBilling:         fixedToolBilling,
+		OpenAIUsage:               usage,
+		usage:                     usage,
+		nonBillableUpstreamError:  nonBillableUpstreamError,
+		evictStickySession:        evictStickySession,
+		responseID:                extractOpenAIResponseIDFromJSONBytes(body),
+		imageCount:                countOpenAIResponseImageOutputsFromJSONBytes(body),
+		imageOutputSizes:          collectOpenAIResponseImageOutputSizesFromJSONBytes(body),
+		searchCount:               searchCount,
+		fixedToolBilling:          fixedToolBilling,
+		observedVideoReadToolCall: !nonBillableUpstreamError && responseJSONContainsVideoReadToolCall(body),
 	}, nil
 }
 
