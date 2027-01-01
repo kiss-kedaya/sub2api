@@ -1,12 +1,52 @@
 package service
 
 import (
-	"encoding/json"
 	"math"
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/tidwall/gjson"
 )
+
+func extractAccountOpsErrorFields(body []byte) (code, message string) {
+	if len(body) == 0 {
+		return "", ""
+	}
+	if !gjson.ValidBytes(body) {
+		raw := string(body)
+		if !strings.Contains(raw, "<") {
+			return "", raw
+		}
+		return "", ""
+	}
+	root := gjson.ParseBytes(body)
+	// Gemini REST error responses are occasionally wrapped in a single-element array.
+	if root.IsArray() {
+		if first := root.Get("0"); first.IsObject() {
+			root = first
+		}
+	}
+	if !root.IsObject() {
+		return "", ""
+	}
+	firstString := func(paths ...string) string {
+		for _, p := range paths {
+			v := root.Get(p)
+			if v.Type == gjson.String {
+				if s := strings.TrimSpace(v.String()); s != "" {
+					return s
+				}
+			}
+		}
+		return ""
+	}
+	// Numeric error.code values (such as Google/Gemini {"error":{"code":403,...}})
+	// must never abort parsing or discard error.message.
+	code = firstString("error.code", "response.error.code", "error.type", "response.error.type", "code", "type")
+	message = firstString("error.message", "response.error.message", "error", "detail.message", "detail", "message")
+	return code, message
+}
 
 func classifyAccountOpsFailure(platform string, status int, headers http.Header, body []byte) (string, string) {
 	if status < 400 || status > 599 {
@@ -27,48 +67,52 @@ func classifyAccountOpsFailure(platform string, status int, headers http.Header,
 	if len(body) > 32*1024 {
 		return "", ""
 	}
-	var envelope struct {
-		Code    string          `json:"code"`
-		Message string          `json:"message"`
-		Error   json.RawMessage `json:"error"`
-	}
-	message := ""
-	code := ""
-	if json.Unmarshal(body, &envelope) == nil {
-		code = envelope.Code
-		message = envelope.Message
-		var detail struct {
-			Code    string `json:"code"`
-			Type    string `json:"type"`
-			Message string `json:"message"`
-		}
-		if json.Unmarshal(envelope.Error, &detail) == nil {
-			if detail.Code != "" {
-				code = detail.Code
-			} else if detail.Type != "" {
-				code = detail.Type
-			}
-			if detail.Message != "" {
-				message = detail.Message
-			}
-		}
-		if message == "" {
-			_ = json.Unmarshal(envelope.Error, &message)
-		}
-	} else if !strings.Contains(string(body), "<") {
-		message = string(body)
-	}
+	code, message := extractAccountOpsErrorFields(body)
 	switch strings.ToLower(code) {
-	case "insufficient_balance", "balance_not_enough", "insufficient_credit", "credit_balance_too_low", "account_balance_insufficient", "balance_exhausted":
+	case "insufficient_balance",
+		"balance_not_enough",
+		"insufficient_credit",
+		"insufficient_credits",
+		"insufficient_funds",
+		"insufficient_user_quota",
+		"credit_balance_too_low",
+		"account_balance_insufficient",
+		"balance_insufficient",
+		"balance_exhausted",
+		"billing_hard_limit_reached":
 		return "balance_low", "balance_error_code"
 	case "weekly_limit_exceeded", "weekly_quota_exceeded", "weekly_quota_exhausted", "weekly_usage_limit_reached":
 		return "weekly_quota", "weekly_error_code"
 	}
 	text := strings.ToLower(message)
-	if strings.Contains(text, "余额不足") || strings.Contains(text, "余额已用尽") || strings.Contains(text, "余额耗尽") || strings.Contains(text, "账户欠费") || strings.Contains(text, "账号欠费") {
-		return "balance_low", "balance_error_message"
+	for _, phrase := range []string{"余额不足", "余额已用尽", "余额耗尽", "余额已耗尽", "账户欠费", "账号欠费", "余额为0", "余额为 0"} {
+		if strings.Contains(text, phrase) {
+			return "balance_low", "balance_error_message"
+		}
 	}
-	for _, phrase := range []string{"insufficient balance", "insufficient credit balance", "credit balance is too low", "balance is insufficient", "balance has been exhausted", "balance depleted", "not enough balance", "balance is not enough", "no enough balance"} {
+	for _, phrase := range []string{
+		"insufficient balance",
+		"insufficient account balance",
+		"insufficient user balance",
+		"insufficient wallet balance",
+		"insufficient token balance",
+		"insufficient credit balance",
+		"insufficient credit",
+		"insufficient credits",
+		"insufficient funds",
+		"credit balance is too low",
+		"balance is insufficient",
+		"account balance is insufficient",
+		"balance has been exhausted",
+		"balance depleted",
+		"not enough balance",
+		"balance is not enough",
+		"no enough balance",
+		"out of credits",
+		"run out of credits",
+		"running out of credits",
+		"billing hard limit",
+	} {
 		if strings.Contains(text, phrase) {
 			return "balance_low", "balance_error_message"
 		}
