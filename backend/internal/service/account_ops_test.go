@@ -206,16 +206,24 @@ func TestHandleGeminiUpstreamError_ObservesAccountOpsForNumericCodeAndAllStatuse
 	require.Equal(t, "balance_low", ev402.Kind)
 	require.Equal(t, http.StatusPaymentRequired, ev402.HTTPStatus)
 
-	// 3. Even when custom_error_codes excludes 403, ops balance alert must still fire,
-	//    and pre-observed ctx must remain idempotent without double-enqueuing.
+	// 3. Even when custom_error_codes excludes 403, ops balance alert must still fire.
 	customAcc := &Account{
 		ID:       34968,
 		Name:     "gemini-custom-codes",
 		Platform: PlatformGemini,
 		Type:     AccountTypeAPIKey,
 		Status:   StatusActive,
-		Extra:    map[string]any{"custom_error_codes_enabled": true, "custom_error_codes": []any{500}},
+		Credentials: map[string]any{
+			"custom_error_codes_enabled": true,
+			"custom_error_codes":         []any{float64(500)},
+		},
 	}
+	require.False(t, customAcc.ShouldHandleErrorCode(http.StatusForbidden))
+	geminiSvc.handleGeminiUpstreamError(context.Background(), customAcc, http.StatusForbidden, http.Header{}, geminiBody403)
+	require.Len(t, opsSvc.queue, 1, "excluded custom error code must still emit ops balance alert")
+	<-opsSvc.queue
+
+	// 4. Pre-observed ctx must remain idempotent without double-enqueuing.
 	observedCtx := rl.observeAccountOps(context.Background(), customAcc, http.StatusForbidden, http.Header{}, geminiBody403)
 	geminiSvc.handleGeminiUpstreamError(observedCtx, customAcc, http.StatusForbidden, http.Header{}, geminiBody403)
 	require.Len(t, opsSvc.queue, 1, "observeAccountOps must not double-enqueue on same request context")
