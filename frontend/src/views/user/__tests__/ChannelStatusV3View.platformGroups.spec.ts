@@ -359,4 +359,45 @@ describe('ChannelStatusV3View platform grouping', () => {
     const blocks = wrapper.findAll('[data-testid="channel-status-board"] > section')
     expect(blocks.map((b) => b.attributes('data-layout'))).toEqual(['compact', 'cluster', 'compact'])
   })
+
+  it('merges same-platform groups into one section even when display_order interleaves other platforms', async () => {
+    getMatrix.mockResolvedValue({
+      coverage: coverage(),
+      group_by: 'platform_group',
+      items: [
+        { ...row('deepseek', 99, 'DeepSeek 官key'), display_order: 0 },
+        { ...row('openai', 109, 'GPT 不降智「推荐使用」'), display_order: 1 },
+        { ...row('anthropic', 127, 'quick'), display_order: 2 },
+        { ...row('openai', 119, 'Codex Ultra Fast'), display_order: 3 },
+        { ...row('openai', 92, 'GPT 官key「仿」'), display_order: 4 },
+        { ...row('anthropic', 53, 'Claude「特价」'), display_order: 5 },
+      ],
+    })
+    const wrapper = mountView()
+    await flushPromises()
+
+    const openaiSections = wrapper.findAll('[data-testid="channel-status-platform-openai"]')
+    expect(openaiSections).toHaveLength(1)
+    expect(openaiSections[0].findAll('[data-testid^="card-"]').map((c) => c.text())).toEqual([
+      'GPT 不降智「推荐使用」',
+      'Codex Ultra Fast',
+      'GPT 官key「仿」',
+    ])
+
+    const anthropicSections = wrapper.findAll('[data-testid="channel-status-platform-anthropic"]')
+    expect(anthropicSections).toHaveLength(1)
+    expect(anthropicSections[0].findAll('[data-testid^="card-"]').map((c) => c.text())).toEqual([
+      'quick',
+      'Claude「特价」',
+    ])
+
+    // Platform section order follows each platform's earliest display_order:
+    // deepseek (0) -> openai (1) -> anthropic (2)
+    const allPlatformSections = wrapper.findAll('[data-testid^="channel-status-platform-"]')
+    expect(allPlatformSections.map((el) => el.attributes('data-testid'))).toEqual([
+      'channel-status-platform-deepseek',
+      'channel-status-platform-openai',
+      'channel-status-platform-anthropic',
+    ])
+  })
 })
