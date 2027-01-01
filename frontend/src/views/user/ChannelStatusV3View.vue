@@ -289,19 +289,12 @@ const hasExplicitDisplayOrder = computed(() =>
 )
 
 const platformSections = computed(() => {
-  if (hasExplicitDisplayOrder.value) {
-    const runs: Array<{ platform: string; rows: typeof rows.value }> = []
-    for (const row of rows.value) {
-      const platform = row.platform || 'unknown'
-      const prev = runs[runs.length - 1]
-      if (prev && prev.platform === platform) {
-        prev.rows.push(row)
-      } else {
-        runs.push({ platform, rows: [row] })
-      }
-    }
-    return runs
-  }
+  // Always consolidate all groups of the same platform into a single section so
+  // mixed-platform display_order / sort_order never splits one vendor (e.g. OPENAI
+  // or ANTHROPIC) into duplicate headers. Because `rows` is already sorted by
+  // compareMonitorRows, Map insertion order naturally places each platform section
+  // at its earliest group's display_order while keeping cards inside each section
+  // strictly ordered by display_order.
   const grouped = new Map<string, typeof rows.value>()
   for (const row of rows.value) {
     const platform = row.platform || 'unknown'
@@ -311,7 +304,7 @@ const platformSections = computed(() => {
   }
   return [...grouped.entries()].map(([platform, sectionRows]) => ({
     platform,
-    rows: [...sectionRows].sort(compareMonitorRows),
+    rows: sectionRows,
   }))
 })
 const layoutBlocks = computed(() =>

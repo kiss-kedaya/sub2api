@@ -187,6 +187,22 @@ describe('ChannelMonitorV3Card freshness and rate signals', () => {
     expect(wrapper.find('[data-testid="group-rate-signal-new"]').exists()).toBe(true)
     wrapper.unmount()
   })
+
+  it('preserves 3-decimal user rate multipliers without truncating 0.045x to 0.04x', () => {
+    for (const [rate, expected] of [
+      [0.045, '0.045x'],
+      [0.065, '0.065x'],
+      [0.05, '0.05x'],
+      [1, '1.00x'],
+    ] as const) {
+      const wrapper = mount(ChannelMonitorV3Card, {
+        props: { row: row('healthy'), timelineLength: 12, userRateMultiplier: rate },
+        global: { stubs: { ProviderIcon: true, ChannelMonitorV3Timeline: true } },
+      })
+      expect(wrapper.get('.channel-signal-card__meta').text()).toContain(expected)
+      wrapper.unmount()
+    }
+  })
 })
 
 describe('ChannelMonitorV3Card low cache rate', () => {

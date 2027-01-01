@@ -122,6 +122,7 @@ import {
   metricHasCacheSamples,
 } from '@/features/channel-monitor-v2/monitorFormat'
 import type { GroupSignalSource } from '@/utils/groupRateSignals'
+import { formatMultiplier } from '@/utils/formatters'
 import { providerGradient, useChannelMonitorFormat } from '@/composables/useChannelMonitorFormat'
 import GroupRateSignals from '@/components/common/GroupRateSignals.vue'
 import ProviderIcon from './ProviderIcon.vue'
@@ -173,7 +174,7 @@ watch(
 const groupLabel = computed(() => props.row.group_name || t('channelMonitorV3.unknownGroup'))
 const formattedUserRate = computed(() => {
   const value = props.userRateMultiplier
-  return typeof value === 'number' && Number.isFinite(value) ? `${value.toFixed(2)}x` : '-'
+  return typeof value === 'number' && Number.isFinite(value) ? `${formatMultiplier(value)}x` : '-'
 })
 const latestBucket = computed(() => [...props.row.buckets]
   .filter(bucket => bucket.bucket_start && bucket.metrics)
