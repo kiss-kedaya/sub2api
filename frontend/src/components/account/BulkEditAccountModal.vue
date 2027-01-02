@@ -1212,6 +1212,7 @@
             v-model="groupIds"
             :groups="groups"
             :platforms="targetSelectedPlatforms"
+            :mixed-scheduling="targetMixedScheduling"
             aria-labelledby="bulk-edit-groups-label"
           />
           <p v-if="isMixedPlatform" class="mt-1.5 text-xs text-muted">
@@ -1323,18 +1324,22 @@ interface Props {
   accountIds: number[]
   selectedPlatforms: AccountPlatform[]
   selectedTypes: AccountType[]
+  selectedMixedScheduling?: boolean
   target?: {
     mode: 'selected' | 'filtered'
     filters?: Record<string, unknown>
     previewCount?: number
     selectedPlatforms?: AccountPlatform[]
     selectedTypes?: AccountType[]
+    mixedScheduling?: boolean
   }
   proxies: ProxyConfig[]
   groups: AdminGroup[]
 }
 
-const props = defineProps<Props>()
+const props = withDefaults(defineProps<Props>(), {
+  selectedMixedScheduling: undefined
+})
 const emit = defineEmits<{
   close: []
   updated: []
@@ -1348,6 +1353,19 @@ const targetMode = computed(() => props.target?.mode ?? 'selected')
 const targetPreviewCount = computed(() => props.target?.previewCount ?? props.accountIds.length)
 const targetSelectedPlatforms = computed(() => props.target?.selectedPlatforms ?? props.selectedPlatforms)
 const targetSelectedTypes = computed(() => props.target?.selectedTypes ?? props.selectedTypes)
+// Antigravity mixed-scheduling eligibility:
+// - `true`: every Antigravity target enables `extra.mixed_scheduling`
+// - `false`: at least one Antigravity target disables it -> hide Anthropic/Gemini groups
+// - `undefined` (unknown, e.g. filtered mode beyond preview page or omitted metadata):
+//   keep Anthropic/Gemini choices selectable and rely on backend pre-write validation.
+const targetMixedScheduling = computed<boolean>(() => {
+  const explicit =
+    props.target && 'mixedScheduling' in props.target
+      ? props.target.mixedScheduling
+      : props.selectedMixedScheduling
+  if (typeof explicit === 'boolean') return explicit
+  return true
+})
 // Grok 快捷端点仅在所选账号全部为 grok 平台时展示（其他平台不显示）
 const allTargetsGrok = computed(
   () =>

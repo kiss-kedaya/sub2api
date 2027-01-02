@@ -78,7 +78,7 @@ func (st *deepSeekPassthrough) rewrite(c *gin.Context, eventType string, data []
 			return before, after, nil, false
 		}
 		return before, after, updated, false
-	case "response.completed", "response.done", "response.incomplete":
+	case "response.completed", "response.done", "response.incomplete", "response.cancelled", "response.canceled":
 		if eventType == "response.incomplete" && isResponsesContentFilterIncompleteJSON(gjson.GetBytes(data, "response")) {
 			// PR #955: upstream safety moderation clears response.output on
 			// content_filter; discard any buffered inline draft instead of

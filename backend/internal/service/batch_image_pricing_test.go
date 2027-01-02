@@ -59,6 +59,7 @@ func newBatchImagePricingTestChannelService(channels []Channel, groupPlatforms m
 		}
 	}
 	cache.loadedAt = time.Now()
+	cache.populated = true
 	cs := &ChannelService{}
 	cs.cache.Store(cache)
 	return cs
@@ -286,6 +287,58 @@ func TestBatchImageModelPricingResolver_PrecedenceRestrictionsAndCNY(t *testing.
 		require.NoError(t, err)
 		require.InDelta(t, 0.19, unit, 1e-12)
 	})
+
+	t.Run("fails closed on unavailable or unpopulated cold error channel cache instead of falling back to catalog", func(t *testing.T) {
+		// Cold-start DB failure installs an unpopulated error cache (populated=false) for 5s.
+		csColdErr := &ChannelService{}
+		csColdErr.storeErrorCache()
+		resolverErr := &BatchImageModelPricingResolver{
+			Resolver: NewModelPricingResolver(csColdErr, billingSvc),
+		}
+		_, err := resolverErr.BatchImageUnitPrice(ctx, &BatchImageJob{
+			Model:   "gemini-3-pro-image-preview",
+			GroupID: &groupID,
+			Group:   &Group{ID: groupID, Platform: PlatformGemini},
+		})
+		require.ErrorIs(t, err, ErrBatchImageSettlementPricingMissing)
+
+		// Successfully loaded empty cache (populated=true, group genuinely has no channel) resolves catalog price.
+		csEmptyOK := newBatchImagePricingTestChannelService(nil, nil)
+		resolverOK := &BatchImageModelPricingResolver{
+			Resolver: NewModelPricingResolver(csEmptyOK, billingSvc),
+		}
+		unit, err := resolverOK.BatchImageUnitPrice(ctx, &BatchImageJob{
+			Model:   "gemini-3-pro-image-preview",
+			GroupID: &groupID,
+			Group:   &Group{ID: groupID, Platform: PlatformGemini},
+		})
+		require.NoError(t, err)
+		require.InDelta(t, 0.134, unit, 1e-12)
+
+		// Stale populated snapshot retained by storeErrorCache after a later DB outage continues serving channel price.
+		csStale := newBatchImagePricingTestChannelService([]Channel{{
+			ID:       9,
+			Status:   StatusActive,
+			GroupIDs: []int64{groupID},
+			ModelPricing: []ChannelModelPricing{{
+				Platform:        PlatformGemini,
+				Models:          []string{"gemini-3-pro-image-preview"},
+				BillingMode:     BillingModeImage,
+				PerRequestPrice: batchImageTestFloatPtr(0.21),
+			}},
+		}}, map[int64]string{groupID: PlatformGemini})
+		csStale.storeErrorCache()
+		resolverStale := &BatchImageModelPricingResolver{
+			Resolver: NewModelPricingResolver(csStale, billingSvc),
+		}
+		unit, err = resolverStale.BatchImageUnitPrice(ctx, &BatchImageJob{
+			Model:   "gemini-3-pro-image-preview",
+			GroupID: &groupID,
+			Group:   &Group{ID: groupID, Platform: PlatformGemini},
+		})
+		require.NoError(t, err)
+		require.InDelta(t, 0.21, unit, 1e-12)
+	})
 }
 
 func TestBatchImagePublicService_EnforcesAllowlistSubsiteRestrictionsAndUnifiedPricing(t *testing.T) {
@@ -418,6 +471,106 @@ func TestBatchImagePublicService_EnforcesAllowlistSubsiteRestrictionsAndUnifiedP
 		require.NotNil(t, job.SubsiteSpreadEligible)
 		require.False(t, *job.SubsiteSpreadEligible)
 		require.InDelta(t, 0.039*1.2*0.5, job.BillableUnitPrice, 1e-12)
+	})
+
+	t.Run("preserves idempotent retries for legacy prefixed models while storing canonical hash for new jobs", func(t *testing.T) {
+		svc, repo, _, _, _ := newTestBatchImagePublicService(true)
+		svc.Pricing = &BatchImageModelPricingResolver{Resolver: NewModelPricingResolver(nil, billingSvc)}
+		svc.GroupRepo = &publicBatchImageGroupRepo{groups: map[int64]*Group{
+			groupID: {
+				ID:                           groupID,
+				Platform:                     PlatformGemini,
+				RateMultiplier:               1.0,
+				AllowImageGeneration:         true,
+				AllowBatchImageGeneration:    true,
+				BatchImageDiscountMultiplier: 0.5,
+				BatchImageHoldMultiplier:     0.6,
+			},
+		}}
+		owner := BatchImageOwner{UserID: 11, APIKeyID: 22, GroupID: &groupID}
+
+		// Simulate a pre-upgrade job persisted with raw prefixed model hash.
+		retryReq := validBatchImageSubmitRequest()
+		retryReq.Model = "publishers/google/models/gemini-2.5-flash-image"
+		retryReq.TaskName = "legacy-idempotency"
+		normalized, err := svc.validateSubmitRequest(retryReq)
+		require.NoError(t, err)
+		legacyReq := normalized
+		legacyReq.Model = retryReq.Model
+		legacyHash := HashBatchImageSubmitRequest(legacyReq)
+
+		apiKeyID := owner.APIKeyID
+		repo.jobs["imgbatch_legacy_idem"] = &BatchImageJob{
+			BatchID:        "imgbatch_legacy_idem",
+			UserID:         owner.UserID,
+			APIKeyID:       &apiKeyID,
+			Provider:       BatchImageProviderVertex,
+			Model:          retryReq.Model,
+			TaskName:       retryReq.TaskName,
+			Status:         BatchImageJobStatusRunning,
+			IdempotencyKey: batchImageStringPtr("idem-legacy-1"),
+			RequestHash:    batchImageStringPtr(legacyHash),
+		}
+
+		// Identical retry with prefixed model returns the existing batch instead of ErrBatchImageIdempotencyConflict.
+		got, err := svc.Submit(ctx, owner, retryReq, "idem-legacy-1")
+		require.NoError(t, err)
+		require.Equal(t, "imgbatch_legacy_idem", got.ID)
+
+		// Mutated payload with same idempotency key still conflicts.
+		mutatedReq := retryReq
+		mutatedReq.Items = append([]BatchImageSubmitItem(nil), retryReq.Items...)
+		mutatedReq.Items[0].Prompt = "other"
+		_, err = svc.Submit(ctx, owner, mutatedReq, "idem-legacy-1")
+		require.ErrorIs(t, err, ErrBatchImageIdempotencyConflict)
+
+		// Fresh submission with prefixed model persists canonical bare-model hash.
+		fresh, err := svc.Submit(ctx, owner, retryReq, "idem-fresh-1")
+		require.NoError(t, err)
+		require.Equal(t, "gemini-2.5-flash-image", fresh.Model)
+		require.Equal(t, HashBatchImageSubmitRequest(normalized), batchImageDerefString(repo.jobs[fresh.ID].RequestHash))
+	})
+
+	t.Run("matches prefixed vertex account mapping keys in Submit and ListModels while keeping bare canonical model", func(t *testing.T) {
+		svc, _, _, _, vertex := newTestBatchImagePublicService(true)
+		svc.Pricing = &BatchImageModelPricingResolver{Resolver: NewModelPricingResolver(nil, billingSvc)}
+		accountRepo := mustType[*publicBatchImageAccountRepo](t, svc.AccountRepo)
+		accountRepo.accounts = []Account{testBatchImageMappedAccount(404, AccountTypeServiceAccount, map[string]any{
+			"publishers/google/models/gemini-2.5-flash-image": "publishers/google/models/gemini-2.5-flash-image",
+			"models/gemini-3-pro-image-preview":               "models/gemini-3-pro-image-preview",
+			"publishers/google/models/gemini-3.1-*":           "publishers/google/models/gemini-3.1-flash-image",
+		})}
+		svc.GroupRepo = &publicBatchImageGroupRepo{groups: map[int64]*Group{
+			groupID: {
+				ID:                           groupID,
+				Platform:                     PlatformGemini,
+				RateMultiplier:               1.0,
+				AllowImageGeneration:         true,
+				AllowBatchImageGeneration:    true,
+				BatchImageDiscountMultiplier: 0.5,
+				BatchImageHoldMultiplier:     0.6,
+			},
+		}}
+		owner := BatchImageOwner{UserID: 11, APIKeyID: 22, GroupID: &groupID}
+
+		listed, err := svc.ListModels(ctx, owner)
+		require.NoError(t, err)
+		ids := make([]string, 0, len(listed.Data))
+		for _, item := range listed.Data {
+			ids = append(ids, item.ID)
+		}
+		require.Contains(t, ids, "gemini-2.5-flash-image")
+		require.Contains(t, ids, "gemini-3-pro-image-preview")
+		require.Contains(t, ids, "gemini-3.1-flash-image")
+
+		req := validBatchImageSubmitRequest()
+		req.Provider = BatchImageProviderVertex
+		req.Model = "publishers/google/models/gemini-2.5-flash-image"
+		got, err := svc.Submit(ctx, owner, req, "")
+		require.NoError(t, err)
+		require.Equal(t, "gemini-2.5-flash-image", got.Model)
+		require.Len(t, vertex.submits, 1)
+		require.Equal(t, "gemini-2.5-flash-image", vertex.submits[0].Model)
 	})
 }
 

@@ -196,4 +196,68 @@ func TestGeminiLongStreamProfileStrictlyGatedToOfficialGoogleHosts(t *testing.T)
 		require.NotNil(t, capturedReq)
 		require.Equal(t, HTTPUpstreamProfileLongStream, HTTPUpstreamProfileFromContext(capturedReq.Context()))
 	})
+
+	t.Run("Antigravity_CreditsOveragesRetry_official_vs_third_party", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			baseURL string
+			want    HTTPUpstreamProfile
+		}{
+			{"official", "https://cloudcode-pa.googleapis.com", HTTPUpstreamProfileLongStream},
+			{"third_party_relay", "https://ag-relay.example.com", HTTPUpstreamProfileDefault},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var capturedReq *http.Request
+				var capturedBody []byte
+				upstream := &queuedHTTPUpstreamStub{
+					responses: []*http.Response{{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+						Body:       io.NopCloser(strings.NewReader(geminiOKSSE)),
+					}},
+					onCall: func(req *http.Request, _ *queuedHTTPUpstreamStub) {
+						capturedReq = req
+						if req.Body != nil {
+							capturedBody, _ = io.ReadAll(req.Body)
+						}
+					},
+				}
+				account := &Account{
+					ID:          205,
+					Name:        "ag-credits",
+					Type:        AccountTypeOAuth,
+					Platform:    PlatformAntigravity,
+					Concurrency: 1,
+					Extra:       map[string]any{"allow_overages": true},
+				}
+				respBody := []byte(`{"error":{"status":"RESOURCE_EXHAUSTED","message":"QUOTA_EXHAUSTED"}}`)
+				resp := &http.Response{
+					StatusCode: http.StatusTooManyRequests,
+					Header:     http.Header{},
+					Body:       io.NopCloser(bytes.NewReader(respBody)),
+				}
+				params := antigravityRetryLoopParams{
+					ctx:            context.Background(),
+					prefix:         "[test]",
+					account:        account,
+					accessToken:    "ya29.test-token",
+					action:         "streamGenerateContent",
+					body:           []byte(`{"model":"gemini-2.5-flash","request":{}}`),
+					httpUpstream:   upstream,
+					requestedModel: "gemini-2.5-flash",
+					handleError: func(context.Context, string, *Account, int, http.Header, []byte, string, int64, string, bool) *handleModelRateLimitResult {
+						return nil
+					},
+				}
+				svc := &AntigravityGatewayService{}
+				res := svc.handleSmartRetry(params, resp, respBody, tc.baseURL, 0, []string{tc.baseURL})
+				require.NotNil(t, res)
+				require.Equal(t, smartRetryActionBreakWithResp, res.action)
+				require.NotNil(t, res.resp)
+				require.NotNil(t, capturedReq)
+				require.Contains(t, string(capturedBody), "enabledCreditTypes")
+				require.Equal(t, tc.want, HTTPUpstreamProfileFromContext(capturedReq.Context()))
+			})
+		}
+	})
 }

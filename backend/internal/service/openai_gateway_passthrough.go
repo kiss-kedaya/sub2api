@@ -3967,7 +3967,13 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithIntervals(
 					payloadFrame.eventType = frame.payloadEventType
 					streamDoneItems.ObserveFrame(payloadFrame)
 				case "response.completed", "response.done", "response.incomplete", "response.cancelled", "response.canceled":
-					if streamDoneItems != nil && streamDoneItems.HasItems() &&
+					// Preserve #5009 silent-empty failover: when no semantic output has been
+					// delivered and the terminal completion frame carries no usage/error/output,
+					// do not fill response.output with an empty/whitespace-only cached item.
+					skipSilentEmptyFill := (frame.payloadEventType == "response.completed" || frame.payloadEventType == "response.done") &&
+						!clientDisconnected && !sawFailedEvent && !semanticOutputSeen && !clientOutputStarted &&
+						openAIResponsesCompletedFrameIsEmpty(frame, usage)
+					if !skipSilentEmptyFill && streamDoneItems != nil && streamDoneItems.HasItems() &&
 						(bytes.Contains(dataBytes, openAISSEOutputFieldNeedle) || bytes.Contains(dataBytes, openAISSEBackslashUNeedle)) {
 						if output := frame.root.Get("response.output"); output.IsArray() && len(output.Array()) == 0 {
 							terminalFrame := frame

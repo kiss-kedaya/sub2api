@@ -259,7 +259,7 @@ func (s *BatchImagePublicService) SubmitWithPreCreateCheck(
 	if idempotencyKey != "" {
 		existing, err := s.Repo.GetBatchImageJobByIdempotencyKey(ctx, owner.UserID, owner.APIKeyID, idempotencyKey)
 		if err == nil {
-			if batchImageDerefString(existing.RequestHash) != requestHash {
+			if !matchesBatchImageIdempotencyHash(batchImageDerefString(existing.RequestHash), requestHash, normalized, req.Model) {
 				return nil, ErrBatchImageIdempotencyConflict
 			}
 			if existing.Status == BatchImageJobStatusSubmitted && s.Queue != nil {
@@ -815,7 +815,7 @@ func (s *BatchImagePublicService) ListModels(ctx context.Context, owner BatchIma
 				if group != nil && !group.AllowsModel(model) {
 					continue
 				}
-				if !account.IsModelSupported(model) {
+				if !accountSupportsBatchImageModel(&account, model) {
 					continue
 				}
 				if _, err := s.Pricing.BatchImageUnitPrice(ctx, &BatchImageJob{
@@ -1175,7 +1175,7 @@ func (s *BatchImagePublicService) selectProviderAndAccount(ctx context.Context, 
 		})
 		for i := range accounts {
 			account := accounts[i]
-			if !account.IsSchedulable() || !account.IsModelSupported(model) {
+			if !account.IsSchedulable() || !accountSupportsBatchImageModel(&account, model) {
 				continue
 			}
 			if provider.SupportsAccount(&account) {
@@ -1708,6 +1708,70 @@ func HashBatchImageSubmitRequest(req BatchImageSubmitRequest) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func matchesBatchImageIdempotencyHash(storedHash, canonicalHash string, normalized BatchImageSubmitRequest, rawModel string) bool {
+	if storedHash == canonicalHash {
+		return true
+	}
+	// 兼容升级前以原始带前缀模型名（如 publishers/google/models/<id>、models/<id>）
+	// 落库的幂等记录；新提交仍始终持久化 canonicalHash。
+	legacyModel := strings.TrimSpace(rawModel)
+	if legacyModel == "" || legacyModel == normalized.Model {
+		return false
+	}
+	legacyReq := normalized
+	legacyReq.Model = legacyModel
+	return storedHash == HashBatchImageSubmitRequest(legacyReq)
+}
+
+func accountSupportsBatchImageModel(account *Account, canonicalModel string) bool {
+	if account == nil {
+		return false
+	}
+	if account.IsModelSupported(canonicalModel) {
+		return true
+	}
+	mapping := account.GetModelMapping()
+	if len(mapping) == 0 {
+		return false
+	}
+	normalizedMapping := make(map[string]string, len(mapping))
+	for rawKey, target := range mapping {
+		if normKey, ok := normalizeBatchImageAccountMappingKey(rawKey); ok {
+			normalizedMapping[normKey] = target
+		}
+	}
+	if len(normalizedMapping) == 0 {
+		return false
+	}
+	return mappingSupportsRequestedModel(normalizedMapping, canonicalModel)
+}
+
+func normalizeBatchImageAccountMappingKey(rawKey string) (string, bool) {
+	trimmed := strings.TrimSpace(rawKey)
+	if trimmed == "" {
+		return "", false
+	}
+	if strings.ContainsAny(trimmed, "*?") {
+		cleaned := strings.TrimLeft(trimmed, "/")
+		lower := strings.ToLower(cleaned)
+		switch {
+		case strings.HasPrefix(lower, "publishers/google/models/"):
+			cleaned = cleaned[len("publishers/google/models/"):]
+		case strings.HasPrefix(lower, "models/"):
+			cleaned = cleaned[len("models/"):]
+		}
+		if cleaned == "" || strings.Contains(cleaned, "/") || hasForbiddenBatchImageModelChars(cleaned) {
+			return "", false
+		}
+		return cleaned, true
+	}
+	normalized, err := normalizeAndValidateBatchImageSubmitModel(trimmed)
+	if err != nil {
+		return "", false
+	}
+	return normalized, true
+}
+
 func batchImageProviderPlatform(provider string) string {
 	switch provider {
 	case BatchImageProviderGeminiAPI, BatchImageProviderVertex:
@@ -1739,8 +1803,12 @@ func batchImageModelsFromAccountMapping(account *Account) []string {
 			continue
 		}
 		if strings.ContainsAny(model, "*?") {
+			pattern, ok := normalizeBatchImageAccountMappingKey(model)
+			if !ok {
+				continue
+			}
 			for _, candidate := range defaultBatchImageModelCandidates() {
-				if matchWildcard(model, candidate) {
+				if matchWildcard(pattern, candidate) {
 					models[candidate] = struct{}{}
 				}
 			}

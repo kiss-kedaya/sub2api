@@ -1341,11 +1341,19 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	return updated, nil
 }
 
-// UpdateAccountExtra 仅对 Extra JSONB 做 key 级合并，避免覆盖其它运行态键
-// （如 model_rate_limits / passive_usage_* 等）。
-func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, updates map[string]any) error {
+// ValidateAccountExtraUpdate 预校验 Extra 增量补丁（不写库、不修改入参 map）。
+func (s *adminServiceImpl) ValidateAccountExtraUpdate(ctx context.Context, id int64, updates map[string]any) error {
+	_, _, err := s.prepareAccountExtraUpdate(ctx, id, updates)
+	return err
+}
+
+func (s *adminServiceImpl) prepareAccountExtraUpdate(ctx context.Context, id int64, rawUpdates map[string]any) (map[string]any, *Account, error) {
 	if err := s.requireAccountOwnerAccess(ctx, id); err != nil {
-		return err
+		return nil, nil, err
+	}
+	updates := make(map[string]any, len(rawUpdates))
+	for k, v := range rawUpdates {
+		updates[k] = v
 	}
 	updates = StripCustomUsageManaged(updates, CustomUsageExtraKey)
 	updates = MergeOpenAICodexTicketExtra(updates, nil)
@@ -1366,7 +1374,7 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 	if _, hasRateInt := updates[UpstreamBillingProbeIntervalMinutesExtraKey]; hasRateInt {
 		val, hasVal, err := parseStrictProbeIntervalExtraValue(updates[UpstreamBillingProbeIntervalMinutesExtraKey], false)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		rateIntSet = true
 		if hasVal {
@@ -1379,7 +1387,7 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 	if _, hasBalInt := updates[UpstreamBillingProbeBalanceIntervalMinutesExtraKey]; hasBalInt {
 		val, hasVal, err := parseStrictProbeIntervalExtraValue(updates[UpstreamBillingProbeBalanceIntervalMinutesExtraKey], true)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		balIntSet = true
 		if hasVal {
@@ -1404,10 +1412,10 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 	if rateIntSet || balIntSet {
 		account, err := loadAccount()
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		if (rateIntVal > 0 || balIntVal > 0) && !isUpstreamBillingProbeAccount(account) {
-			return ErrUpstreamBillingProbeAccountInvalid
+			return nil, nil, ErrUpstreamBillingProbeAccountInvalid
 		}
 		if isUpstreamBillingProbeAccount(account) && account.Extra != nil {
 			effRate := rateIntVal
@@ -1434,69 +1442,90 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 	if _, exists := updates[openAILongContextBillingEnabledKey]; exists {
 		account, err := loadAccount()
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		if err := ValidateOpenAILongContextBillingExtra(account.Platform, updates); err != nil {
-			return err
+			return nil, nil, err
 		}
 	}
 	if _, exists := updates[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]; exists {
 		account, err := loadAccount()
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		if err := ValidateOpenAIIgnoreDefaultServiceTierDowngradeAccountExtra(account.Platform, account.Type, updates); err != nil {
-			return err
+			return nil, nil, err
 		}
 		if account.IsOpenAIApiKey() && updates[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey] == true {
 			if err := validateOpenAITierEndpoint(account.Credentials); err != nil {
-				return err
+				return nil, nil, err
 			}
 		}
 	}
 	if err := ValidateModelWhitelistAutoSyncExtra(updates); err != nil {
-		return err
+		return nil, nil, err
 	}
 	if err := ValidateUpstreamRateGuardExtra(updates); err != nil {
-		return err
+		return nil, nil, err
 	}
 	if err := ValidateAccountCircuitBreakerExtra(updates); err != nil {
-		return err
+		return nil, nil, err
 	}
 	if err := ValidateCountTokensRateLimitFallbackExtra(updates); err != nil {
-		return err
+		return nil, nil, err
 	}
 	if err := ValidateUpstreamBalanceAlertExtra(updates); err != nil {
-		return err
+		return nil, nil, err
 	}
 	if s.groupRepo != nil && bulkDisablesMixedScheduling(updates) {
 		account, err := loadAccount()
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		if account != nil && account.Platform == PlatformAntigravity && account.IsMixedSchedulingEnabled() && len(account.GroupIDs) > 0 {
 			if err := s.validateAccountGroupPlatforms(ctx, []*Account{account}, account.GroupIDs, updates); err != nil {
-				return err
+				return nil, nil, err
 			}
 		}
 	}
-	if len(updates) == 0 {
-		return nil
-	}
-	if err := s.accountRepo.UpdateExtra(ctx, id, updates); err != nil {
+	return updates, loadedAccount, nil
+}
+
+// UpdateAccountExtra 仅对 Extra JSONB 做 key 级合并，避免覆盖其它运行态键
+// （如 model_rate_limits / passive_usage_* 等）。
+func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, updates map[string]any) error {
+	sanitized, loadedAccount, err := s.prepareAccountExtraUpdate(ctx, id, updates)
+	if err != nil {
 		return err
 	}
-	if disabled, ok := updates[AccountExtraKeyCircuitBreakerEnabled].(bool); ok && !disabled {
+	if len(sanitized) == 0 {
+		return nil
+	}
+	if err := s.accountRepo.UpdateExtra(ctx, id, sanitized); err != nil {
+		return err
+	}
+	loadAccount := func() (*Account, error) {
+		if loadedAccount != nil {
+			return loadedAccount, nil
+		}
+		account, loadErr := s.accountRepo.GetByID(ctx, id)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		loadedAccount = account
+		return loadedAccount, nil
+	}
+	if disabled, ok := sanitized[AccountExtraKeyCircuitBreakerEnabled].(bool); ok && !disabled {
 		snapshot, loadErr := loadAccount()
 		if loadErr != nil {
 			slog.Warn("account_circuit_breaker_disable_load_account_failed", "account_id", id, "error", loadErr)
 		}
 		s.reconcileDisabledCircuitBreakerForID(ctx, id, snapshot)
 	}
-	if _, touchedRateGuard := updates[UpstreamRateGuardExtraKey]; touchedRateGuard {
+	if _, touchedRateGuard := sanitized[UpstreamRateGuardExtraKey]; touchedRateGuard {
 		evaluateAndApplyAccountUpstreamRateGuard(ctx, s.accountRepo, s.groupRepo, id, timezone.Now())
 	}
-	if _, touchedBalanceAlert := updates[UpstreamBalanceAlertExtraKey]; touchedBalanceAlert {
+	if _, touchedBalanceAlert := sanitized[UpstreamBalanceAlertExtraKey]; touchedBalanceAlert {
 		reconcileAccountUpstreamBalancePauseOnConfigChange(ctx, s.accountRepo, id)
 	}
 	return nil

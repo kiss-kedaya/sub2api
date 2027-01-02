@@ -854,6 +854,7 @@
       :account-ids="selIds"
       :selected-platforms="selPlatforms"
       :selected-types="selTypes"
+      :selected-mixed-scheduling="selMixedScheduling"
       :target="bulkEditTarget ?? undefined"
       :proxies="proxies"
       :groups="groups"
@@ -1097,6 +1098,7 @@ type AccountBulkEditTarget =
       accountIds: number[]
       selectedPlatforms: AccountPlatform[]
       selectedTypes: AccountType[]
+      mixedScheduling?: boolean
     }
   | {
       mode: 'filtered'
@@ -1113,6 +1115,7 @@ type AccountBulkEditTarget =
       previewCount: number
       selectedPlatforms: AccountPlatform[]
       selectedTypes: AccountType[]
+      mixedScheduling?: boolean
     }
 const selPlatforms = computed<AccountPlatform[]>(() => {
   const platforms = new Set(
@@ -1129,6 +1132,22 @@ const selTypes = computed<AccountType[]>(() => {
       .map(a => a.type)
   )
   return [...types]
+})
+const resolveTargetMixedScheduling = (rows: Account[], totalCount?: number): boolean | undefined => {
+  const antigravityRows = rows.filter(account => account.platform === 'antigravity')
+  // Any loaded Antigravity target with mixed_scheduling disabled proves not all targets allow Anthropic/Gemini groups.
+  if (antigravityRows.some(account => account.extra?.mixed_scheduling !== true)) {
+    return false
+  }
+  if (totalCount !== undefined && totalCount > rows.length) {
+    // Remaining unloaded targets have unknown flags; leave undefined so GroupSelector keeps choices and backend validates.
+    return undefined
+  }
+  return antigravityRows.length > 0
+}
+const selMixedScheduling = computed<boolean | undefined>(() => {
+  const selectedRows = accounts.value.filter(a => isSelected(a.id))
+  return resolveTargetMixedScheduling(selectedRows, selIds.value.length)
 })
 const showCreate = ref(false)
 const showEdit = ref(false)
@@ -3999,10 +4018,11 @@ const handleSelectAllResults = async () => {
   }
 }
 
-const collectSelectionMetadata = (rows: Account[]) => {
+const collectSelectionMetadata = (rows: Account[], totalCount?: number) => {
   const selectedPlatforms = Array.from(new Set(rows.map(account => account.platform)))
   const selectedTypes = Array.from(new Set(rows.map(account => account.type)))
-  return { selectedPlatforms, selectedTypes }
+  const mixedScheduling = resolveTargetMixedScheduling(rows, totalCount)
+  return { selectedPlatforms, selectedTypes, mixedScheduling }
 }
 
 let bulkEditFilterSeq = 0
@@ -4018,7 +4038,8 @@ const openBulkEditSelected = () => {
     mode: 'selected',
     accountIds: [...selIds.value],
     selectedPlatforms: [...selPlatforms.value],
-    selectedTypes: [...selTypes.value]
+    selectedTypes: [...selTypes.value],
+    mixedScheduling: selMixedScheduling.value
   }
   showBulkEdit.value = true
 }
@@ -4026,25 +4047,31 @@ const openBulkEditSelected = () => {
 const openBulkEditFiltered = async () => {
   const seq = ++bulkEditFilterSeq
   const filters = buildBulkEditFilterSnapshot()
-  const { selectedPlatforms: initialPlatforms, selectedTypes: initialTypes } = collectSelectionMetadata(accounts.value)
+  const {
+    selectedPlatforms: initialPlatforms,
+    selectedTypes: initialTypes,
+    mixedScheduling: initialMixedScheduling
+  } = collectSelectionMetadata(accounts.value, pagination.total)
   bulkEditTarget.value = {
     mode: 'filtered',
     filters,
     previewCount: pagination.total,
     selectedPlatforms: initialPlatforms,
-    selectedTypes: initialTypes
+    selectedTypes: initialTypes,
+    mixedScheduling: initialMixedScheduling
   }
   showBulkEdit.value = true
   try {
     const preview = await adminAPI.accounts.list(1, 100, filters)
     if (seq !== bulkEditFilterSeq || !showBulkEdit.value) return
-    const { selectedPlatforms, selectedTypes } = collectSelectionMetadata(preview.items)
+    const { selectedPlatforms, selectedTypes, mixedScheduling } = collectSelectionMetadata(preview.items, preview.total)
     bulkEditTarget.value = {
       mode: 'filtered',
       filters,
       previewCount: preview.total,
       selectedPlatforms,
-      selectedTypes
+      selectedTypes,
+      mixedScheduling
     }
   } catch (error) {
     if (seq !== bulkEditFilterSeq) return

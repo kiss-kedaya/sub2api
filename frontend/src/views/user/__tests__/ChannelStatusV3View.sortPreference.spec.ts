@@ -144,7 +144,7 @@ function mountView() {
         Icon: true,
         EmptyState: true,
         Select: defineComponent({
-          name: 'Select',
+          name: 'SortSelectStub',
           props: ['modelValue', 'options', 'ariaLabel'],
           emits: ['update:modelValue'],
           setup: (props, { emit, attrs }) => () =>

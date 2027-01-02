@@ -196,6 +196,43 @@ func TestOpenAIStreamingPassthroughLeavesTerminalAlone(t *testing.T) {
 		var failoverErr *UpstreamFailoverError
 		require.ErrorAs(t, err, &failoverErr)
 	})
+
+	t.Run("empty_output_text_item_before_empty_completed_still_triggers_failover", func(t *testing.T) {
+		emptyTextMsg := `{"id":"msg_empty","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":""}]}`
+		whitespaceMsg := `{"id":"msg_ws","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"   \n"}]}`
+		emptyReasoning := `{"id":"rs_empty","type":"reasoning","summary":[]}`
+		for _, tc := range []struct {
+			name string
+			item string
+		}{
+			{"empty_text", emptyTextMsg},
+			{"whitespace_text", whitespaceMsg},
+			{"empty_reasoning", emptyReasoning},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				upstream := passthroughTermStream(
+					passthroughTermItemDone("0", tc.item),
+					`{"type":"response.completed","response":{"id":"resp_empty","status":"completed","output":[]}}`,
+				)
+				_, _, err := runPassthroughTerminalOutputTest(t, upstream, nil, nil, "gpt-5.4", "gpt-5.4", nil)
+				require.Error(t, err)
+				var failoverErr *UpstreamFailoverError
+				require.ErrorAs(t, err, &failoverErr)
+			})
+		}
+	})
+
+	t.Run("non_empty_item_before_no_usage_completed_still_fills_without_failover", func(t *testing.T) {
+		upstream := passthroughTermStream(
+			passthroughTermItemDone("0", passthroughTermMessageItem),
+			`{"type":"response.completed","response":{"id":"resp_no_usage","status":"completed","output":[]}}`,
+		)
+		body, _, err := runPassthroughTerminalOutputTest(t, upstream, nil, nil, "gpt-5.4", "gpt-5.4", nil)
+		require.NoError(t, err)
+		events := collectPassthroughSSEDataPayloads(t, body)
+		require.Len(t, events, 2)
+		require.JSONEq(t, `[`+passthroughTermMessageItem+`]`, gjson.Get(events[1], "response.output").Raw)
+	})
 }
 
 func TestOpenAIStreamingPassthroughFillsTerminalOutputAfterRestoringAndCacheHeaders(t *testing.T) {
@@ -272,11 +309,6 @@ func TestOpenAIStreamingPassthroughFillsTerminalOutputWithDeepSeekRewrite(t *tes
 		Type:     AccountTypeAPIKey,
 	}
 	itemWithThink := `{"id":"msg_ds_1","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"<think>plan</think>final answer","annotations":[]}]}`
-	upstream := passthroughTermStream(
-		passthroughTermItemDone("0", itemWithThink),
-		passthroughTermEvent("response.completed", `"output":[],`),
-	)
-
 	svc := &OpenAIGatewayService{
 		cfg: &config.Config{
 			Gateway: config.GatewayConfig{
@@ -284,19 +316,29 @@ func TestOpenAIStreamingPassthroughFillsTerminalOutputWithDeepSeekRewrite(t *tes
 			},
 		},
 	}
-	body, result, err := runPassthroughTerminalOutputTestWithService(t, svc, upstream, dsAccount, nil, "deepseek-chat", "deepseek-chat", nil)
-	require.NoError(t, err)
-	require.Equal(t, 10, result.usage.InputTokens)
 
-	events := collectPassthroughSSEDataPayloads(t, body)
-	require.NotEmpty(t, events)
-	last := events[len(events)-1]
-	require.Equal(t, "response.completed", gjson.Get(last, "type").String())
-	output := gjson.Get(last, "response.output")
-	require.True(t, output.IsArray())
-	require.GreaterOrEqual(t, len(output.Array()), 2, "expected prepended reasoning + rewritten message: %s", output.Raw)
-	require.Equal(t, "reasoning", gjson.Get(last, "response.output.0.type").String())
-	require.Equal(t, "plan", gjson.Get(last, "response.output.0.summary.0.text").String())
-	require.Equal(t, "message", gjson.Get(last, "response.output.1.type").String())
-	require.Equal(t, "final answer", gjson.Get(last, "response.output.1.content.0.text").String())
+	for _, terminalType := range []string{"response.completed", "response.cancelled", "response.canceled"} {
+		t.Run(terminalType, func(t *testing.T) {
+			upstream := passthroughTermStream(
+				passthroughTermItemDone("0", itemWithThink),
+				passthroughTermEvent(terminalType, `"output":[],`),
+			)
+			body, result, err := runPassthroughTerminalOutputTestWithService(t, svc, upstream, dsAccount, nil, "deepseek-chat", "deepseek-chat", nil)
+			require.NoError(t, err)
+			require.Equal(t, 10, result.usage.InputTokens)
+
+			events := collectPassthroughSSEDataPayloads(t, body)
+			require.NotEmpty(t, events)
+			last := events[len(events)-1]
+			require.Equal(t, terminalType, gjson.Get(last, "type").String())
+			require.NotContains(t, last, "<think>")
+			output := gjson.Get(last, "response.output")
+			require.True(t, output.IsArray())
+			require.GreaterOrEqual(t, len(output.Array()), 2, "expected prepended reasoning + rewritten message: %s", output.Raw)
+			require.Equal(t, "reasoning", gjson.Get(last, "response.output.0.type").String())
+			require.Equal(t, "plan", gjson.Get(last, "response.output.0.summary.0.text").String())
+			require.Equal(t, "message", gjson.Get(last, "response.output.1.type").String())
+			require.Equal(t, "final answer", gjson.Get(last, "response.output.1.content.0.text").String())
+		})
+	}
 }

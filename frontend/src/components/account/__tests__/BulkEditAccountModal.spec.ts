@@ -1297,4 +1297,58 @@ describe('BulkEditAccountModal', () => {
     expect(filteredWrapper.findComponent(GroupSelector).props('platforms')).toEqual(['openai'])
     filteredWrapper.unmount()
   })
+
+  it('forwards Antigravity mixedScheduling eligibility to GroupSelector and defaults unknown filtered targets to allow', () => {
+    const enabledWrapper = mountModal({
+      selectedPlatforms: ['antigravity'],
+      selectedMixedScheduling: true,
+      target: {
+        mode: 'selected',
+        accountIds: [1, 2],
+        selectedPlatforms: ['antigravity'],
+        selectedTypes: ['oauth'],
+        mixedScheduling: true
+      }
+    })
+    expect(enabledWrapper.findComponent(GroupSelector).props('mixedScheduling')).toBe(true)
+    enabledWrapper.unmount()
+
+    const disabledWrapper = mountModal({
+      selectedPlatforms: ['antigravity'],
+      selectedMixedScheduling: false,
+      target: {
+        mode: 'selected',
+        accountIds: [1, 2],
+        selectedPlatforms: ['antigravity'],
+        selectedTypes: ['oauth'],
+        mixedScheduling: false
+      }
+    })
+    expect(disabledWrapper.findComponent(GroupSelector).props('mixedScheduling')).toBe(false)
+    disabledWrapper.unmount()
+
+    // Filtered mode with unknown mixedScheduling (beyond preview page) retains Anthropic/Gemini choices for backend validation.
+    const unknownFilteredWrapper = mountModal({
+      accountIds: [],
+      selectedPlatforms: [],
+      selectedMixedScheduling: false,
+      target: {
+        mode: 'filtered',
+        filters: { platform: 'antigravity' },
+        previewCount: 150,
+        selectedPlatforms: ['antigravity'],
+        selectedTypes: ['oauth'],
+        mixedScheduling: undefined
+      }
+    })
+    expect(unknownFilteredWrapper.findComponent(GroupSelector).props('mixedScheduling')).toBe(true)
+    unknownFilteredWrapper.unmount()
+
+    // Omitted metadata (no target and no selectedMixedScheduling prop) also defaults to true (never Vue Boolean-cast to false).
+    const omittedWrapper = mountModal({
+      selectedPlatforms: ['antigravity']
+    })
+    expect(omittedWrapper.findComponent(GroupSelector).props('mixedScheduling')).toBe(true)
+    omittedWrapper.unmount()
+  })
 })

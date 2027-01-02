@@ -142,6 +142,68 @@ func TestApplyOAuthCredentialsRejectsMalformedOpenAILongContextBillingBeforeMuta
 	require.Zero(t, stub.updateAccountExtraCalls)
 }
 
+func TestApplyOAuthCredentialsRejectsIncompatibleMixedSchedulingExtraBeforeSavingCredentials(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	stub := newStubAdminService()
+	stub.getAccountResult = &service.Account{
+		ID:       9,
+		Platform: service.PlatformAntigravity,
+		Type:     service.AccountTypeOAuth,
+	}
+	stub.validateAccountExtraErr = infraerrors.BadRequest("ACCOUNT_GROUP_PLATFORM_MISMATCH", "account platform incompatible with bound groups")
+	handler := NewAccountHandler(stub, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	router := gin.New()
+	router.POST("/accounts/:id/apply-oauth-credentials", handler.ApplyOAuthCredentials)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/accounts/9/apply-oauth-credentials", bytes.NewBufferString(
+		`{"type":"oauth","credentials":{"access_token":"new-token"},"extra":{"mixed_scheduling":false,"email":"a@example.com"}}`,
+	))
+	request.Header.Set("Content-Type", "application/json")
+
+	router.ServeHTTP(recorder, request)
+
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
+	var responseBody struct {
+		Reason string `json:"reason"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &responseBody))
+	require.Equal(t, "ACCOUNT_GROUP_PLATFORM_MISMATCH", responseBody.Reason)
+	require.Equal(t, 1, stub.validateAccountExtraCalls)
+	require.Zero(t, stub.updateAccountCalls)
+	require.Zero(t, stub.updateAccountExtraCalls)
+}
+
+func TestApplyOAuthCredentialsPropagatesValidationErrorFromUpdateAccountExtra(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	stub := newStubAdminService()
+	stub.getAccountResult = &service.Account{
+		ID:       9,
+		Platform: service.PlatformAntigravity,
+		Type:     service.AccountTypeOAuth,
+	}
+	stub.updateAccountExtraErr = infraerrors.BadRequest("ACCOUNT_GROUP_PLATFORM_MISMATCH", "account platform incompatible with bound groups")
+	handler := NewAccountHandler(stub, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	router := gin.New()
+	router.POST("/accounts/:id/apply-oauth-credentials", handler.ApplyOAuthCredentials)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/accounts/9/apply-oauth-credentials", bytes.NewBufferString(
+		`{"type":"oauth","credentials":{"access_token":"new-token"},"extra":{"mixed_scheduling":false}}`,
+	))
+	request.Header.Set("Content-Type", "application/json")
+
+	router.ServeHTTP(recorder, request)
+
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
+	var responseBody struct {
+		Reason string `json:"reason"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &responseBody))
+	require.Equal(t, "ACCOUNT_GROUP_PLATFORM_MISMATCH", responseBody.Reason)
+	require.Equal(t, 1, stub.validateAccountExtraCalls)
+	require.Equal(t, 1, stub.updateAccountCalls)
+	require.Equal(t, 1, stub.updateAccountExtraCalls)
+}
+
 func TestOpenAIOAuthCodexPATBoundaryRejectsMalformedOpenAILongContextBillingValueBeforeTokenValidation(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	handler := NewOpenAIOAuthHandler(nil, newStubAdminService(), nil, nil)

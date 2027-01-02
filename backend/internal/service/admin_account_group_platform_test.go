@@ -53,6 +53,7 @@ func TestAdminService_BulkUpdateAccounts_GroupPlatformCompatibility(t *testing.T
 			10: {ID: 10, Name: "openai-g", Platform: PlatformOpenAI},
 			11: {ID: 11, Name: "anthropic-g", Platform: PlatformAnthropic},
 			12: {ID: 12, Name: "gemini-g", Platform: PlatformGemini},
+			13: {ID: 13, Name: "antigravity-g", Platform: PlatformAntigravity},
 			20: {ID: 20, Name: "composite-g", Platform: PlatformComposite},
 			30: {ID: 30, Name: "subsite-openai-g", Platform: PlatformOpenAI, SubsiteID: &subsiteID},
 		},
@@ -273,6 +274,7 @@ func TestAdminService_CreateAndUpdateAccount_GroupPlatformCompatibility(t *testi
 			10: {ID: 10, Name: "openai-g", Platform: PlatformOpenAI},
 			11: {ID: 11, Name: "anthropic-g", Platform: PlatformAnthropic},
 			12: {ID: 12, Name: "gemini-g", Platform: PlatformGemini},
+			13: {ID: 13, Name: "antigravity-g", Platform: PlatformAntigravity},
 			20: {ID: 20, Name: "composite-g", Platform: PlatformComposite},
 			30: {ID: 30, Name: "subsite-openai-g", Platform: PlatformOpenAI, SubsiteID: &subsiteID},
 		},
@@ -429,6 +431,45 @@ func TestAdminService_CreateAndUpdateAccount_GroupPlatformCompatibility(t *testi
 		require.Equal(t, http.StatusBadRequest, infraerrors.Code(err))
 		requireApplicationErrorReason(t, err, "ACCOUNT_GROUP_PLATFORM_MISMATCH")
 	})
+
+	t.Run("validate account extra update rejects disabling antigravity mixed_scheduling without mutating input or repo", func(t *testing.T) {
+		repo := &accountRepoStubForBulkUpdate{
+			getByIDAccounts: map[int64]*Account{
+				9: {
+					ID:       9,
+					Name:     "ag-9",
+					Platform: PlatformAntigravity,
+					Type:     AccountTypeOAuth,
+					Status:   StatusActive,
+					Extra:    map[string]any{"mixed_scheduling": true},
+					GroupIDs: []int64{11},
+				},
+				10: {
+					ID:       10,
+					Name:     "ag-10",
+					Platform: PlatformAntigravity,
+					Type:     AccountTypeOAuth,
+					Status:   StatusActive,
+					Extra:    map[string]any{"mixed_scheduling": true},
+					GroupIDs: []int64{13, 20},
+				},
+			},
+		}
+		svc := &adminServiceImpl{accountRepo: repo, groupRepo: groups}
+
+		patch := map[string]any{
+			"mixed_scheduling":     false,
+			CustomUsageExtraKey:    map[string]any{"enabled": true},
+			"email_note_preserved": "keep",
+		}
+		err := svc.ValidateAccountExtraUpdate(context.Background(), 9, patch)
+		require.Equal(t, http.StatusBadRequest, infraerrors.Code(err))
+		requireApplicationErrorReason(t, err, "ACCOUNT_GROUP_PLATFORM_MISMATCH")
+		require.Contains(t, patch, CustomUsageExtraKey, "preflight validation must not mutate caller map")
+		require.Equal(t, "keep", patch["email_note_preserved"])
+
+		require.NoError(t, svc.ValidateAccountExtraUpdate(context.Background(), 10, map[string]any{"mixed_scheduling": false}))
+	})
 }
 
 func TestAdminService_CreateShadow_GroupPlatformCompatibility(t *testing.T) {
@@ -438,6 +479,7 @@ func TestAdminService_CreateShadow_GroupPlatformCompatibility(t *testing.T) {
 			10: {ID: 10, Name: "openai-g", Platform: PlatformOpenAI},
 			11: {ID: 11, Name: "anthropic-g", Platform: PlatformAnthropic},
 			12: {ID: 12, Name: "gemini-g", Platform: PlatformGemini},
+			13: {ID: 13, Name: "antigravity-g", Platform: PlatformAntigravity},
 			20: {ID: 20, Name: "composite-g", Platform: PlatformComposite},
 		},
 	}

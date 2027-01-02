@@ -96,6 +96,9 @@ type AdminService interface {
 	// It never creates an account.
 	RecoverDuplicateAccount(ctx context.Context, id int64, actorScope, operationKey string) (*Account, error)
 	UpdateAccount(ctx context.Context, id int64, input *UpdateAccountInput) (*Account, error)
+	// ValidateAccountExtraUpdate 预校验 Extra 增量补丁（含 Antigravity mixed_scheduling 分组兼容性等），
+	// 不持久化且不修改入参 map，用于 OAuth 重授权等先写凭据再合并 Extra 的前置校验。
+	ValidateAccountExtraUpdate(ctx context.Context, id int64, updates map[string]any) error
 	// UpdateAccountExtra 仅对 Extra 做 JSONB 增量合并（key 级覆盖），不会影响其它字段或运行态键。
 	// 用于刷新流程持久化 account_uuid / org_uuid 等少量键，避免被全量快照覆盖。
 	UpdateAccountExtra(ctx context.Context, id int64, updates map[string]any) error

@@ -70,8 +70,19 @@ func (r *BatchImageModelPricingResolver) BatchImageUnitPrice(ctx context.Context
 		}
 	}
 
-	// 1. 渠道模型限制是硬性准入门禁（与同步网关调度阶段一致），优先于分组/目录所有定价分支。
-	if groupID != nil && *groupID > 0 && r.isChannelModelRestricted(ctx, *groupID, parsed) {
+	// 1. 加载并校验唯一渠道快照（冷缓存 DB 故障或未 populated 时 fail-closed 返错，
+	// 防止误判为“无渠道”后将目录价持久化进提交快照）；准入限制与渠道查价复用同一快照。
+	var channelLookupSnapshot *channelLookup
+	if groupID != nil && *groupID > 0 && r.Resolver.channelService != nil {
+		lk, err := loadBatchImageChannelSnapshot(ctx, r.Resolver.channelService, *groupID)
+		if err != nil {
+			return 0, ErrBatchImageSettlementPricingMissing
+		}
+		channelLookupSnapshot = lk
+	}
+
+	// 渠道模型限制是硬性准入门禁（与同步网关调度阶段一致），优先于分组/目录所有定价分支。
+	if channelLookupSnapshot != nil && groupID != nil && *groupID > 0 && isBatchImageChannelModelRestricted(channelLookupSnapshot, *groupID, parsed) {
 		return 0, ErrBatchImageSettlementPricingMissing
 	}
 
@@ -79,8 +90,8 @@ func (r *BatchImageModelPricingResolver) BatchImageUnitPrice(ctx context.Context
 	var channelWildcard bool
 	var channelUnit float64
 	var channelMatched bool
-	if groupID != nil && *groupID > 0 && r.Resolver.channelService != nil {
-		channelCard, channelWildcard = resolveBatchImageChannelModelPricing(ctx, r.Resolver.channelService, *groupID, parsed)
+	if channelLookupSnapshot != nil && groupID != nil && *groupID > 0 {
+		channelCard, channelWildcard = resolveBatchImageChannelModelPricingFromLookup(channelLookupSnapshot, *groupID, parsed)
 		if channelCard != nil {
 			channelUnit, channelMatched = resolveBatchImageCardUnitPrice(channelCard, imageSize)
 		}
@@ -153,15 +164,33 @@ func isGeminiBatchImageModelName(bareModel string) bool {
 		(strings.HasSuffix(lower, "-image") || strings.Contains(lower, "-image-"))
 }
 
-func (r *BatchImageModelPricingResolver) isChannelModelRestricted(ctx context.Context, groupID int64, parsed batchImageModelLookup) bool {
-	if r == nil || r.Resolver == nil || r.Resolver.channelService == nil || groupID <= 0 {
+func loadBatchImageChannelSnapshot(ctx context.Context, cs *ChannelService, groupID int64) (*channelLookup, error) {
+	if cs == nil || groupID <= 0 {
+		return nil, nil
+	}
+	cache, err := cs.loadCache(ctx)
+	if err != nil || cache == nil || !cache.populated {
+		return nil, ErrBatchImageSettlementPricingMissing
+	}
+	ch, ok := cache.channelByGroupID[groupID]
+	if !ok || ch == nil || !ch.IsActive() {
+		return nil, nil
+	}
+	return &channelLookup{
+		cache:    cache,
+		channel:  ch,
+		platform: channelLookupPlatform(ctx, cache.groupPlatform[groupID]),
+	}, nil
+}
+
+func isBatchImageChannelModelRestricted(lk *channelLookup, groupID int64, parsed batchImageModelLookup) bool {
+	if lk == nil || groupID <= 0 {
 		return false
 	}
-	cs := r.Resolver.channelService
 	// 批量生图不会按 Channel.ModelMapping 改写发往上游的模型名（parsed.bare 即实际出站模型），
 	// 因此无论渠道 BillingModelSource 为何值，限制检查均须直接校验实际出站模型候选集。
 	for _, candidate := range parsed.wildcardCandidates {
-		if !cs.IsModelRestricted(ctx, groupID, candidate) {
+		if !checkRestricted(lk, groupID, candidate) {
 			return false
 		}
 	}
@@ -417,12 +446,8 @@ func matchGroupModelPricingWildcard(group *Group, model string) *ChannelModelPri
 	return nil
 }
 
-func resolveBatchImageChannelModelPricing(ctx context.Context, cs *ChannelService, groupID int64, parsed batchImageModelLookup) (*ChannelModelPricing, bool) {
-	if cs == nil || groupID <= 0 {
-		return nil, false
-	}
-	lk, err := cs.lookupGroupChannel(ctx, groupID)
-	if err != nil || lk == nil {
+func resolveBatchImageChannelModelPricingFromLookup(lk *channelLookup, groupID int64, parsed batchImageModelLookup) (*ChannelModelPricing, bool) {
+	if lk == nil || lk.cache == nil || lk.channel == nil || groupID <= 0 {
 		return nil, false
 	}
 	lookupExact := func(model string) *ChannelModelPricing {
