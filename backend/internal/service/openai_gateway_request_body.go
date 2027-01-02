@@ -132,6 +132,28 @@ func shouldPreserveOpenAIResponsesNoneReasoningEffort(account *Account, requeste
 	return false
 }
 
+// acceptsOpenAIPromptCacheOptions reports whether the upstream is known to take
+// prompt_cache_options. Compatible upstreams may reject it (#4417), and so do
+// OpenAI models before GPT-5.6.
+func acceptsOpenAIPromptCacheOptions(account *Account, upstreamModel string) bool {
+	if account == nil || !account.IsOpenAIApiKey() || (!isOpenAIGPT56Model(upstreamModel) && !isOpenAIGPT6Model(upstreamModel)) {
+		return false
+	}
+	baseURL := account.GetOpenAIBaseURL()
+	if isOfficialOpenAIModelsBaseURL(baseURL) {
+		return true
+	}
+	parsed, err := url.Parse(baseURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+	return strings.HasSuffix(host, ".api.openai.com") ||
+		strings.HasSuffix(host, ".openai.azure.com") ||
+		strings.HasSuffix(host, ".services.ai.azure.com") ||
+		strings.HasSuffix(host, ".cognitiveservices.azure.com")
+}
+
 // Codex 0.149.0 needs a single advertised effort to directly select a visible
 // non-reasoning model. Treat that catalog-only "none" value as omission for
 // compatible upstreams on non-reasoning models, while preserving official

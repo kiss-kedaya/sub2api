@@ -4153,7 +4153,7 @@ func buildAffiliateRecordWhere(filter service.AffiliateRecordFilter, timeColumn 
 	}
 	search := strings.TrimSpace(filter.Search)
 	if search != "" && len(searchColumns) > 0 {
-		args = append(args, "%"+strings.ToLower(search)+"%")
+		args = append(args, "%"+escapeLikePattern(strings.ToLower(search))+"%")
 		parts := make([]string, 0, len(searchColumns))
 		for _, col := range searchColumns {
 			parts = append(parts, fmt.Sprintf("LOWER(%s) LIKE $%d", col, len(args)))
@@ -4785,15 +4785,16 @@ WHERE (ua.aff_code_custom = true OR ua.aff_rebate_rate_percent IS NOT NULL)`
 	var countArgs []any
 	orderBy := "ua.updated_at DESC, ua.user_id DESC"
 	if search != "" {
+		likePattern := "%" + escapeLikePattern(search) + "%"
 		if parsedID, ok := parsePositiveSearchID(search); ok {
 			baseFrom += `
   AND (u.id = $2 OR u.email ILIKE $1 OR u.username ILIKE $1)`
-			countArgs = []any{"%" + search + "%", parsedID}
+			countArgs = []any{likePattern, parsedID}
 			orderBy = "(u.id = $2) DESC, ua.updated_at DESC, ua.user_id DESC"
 		} else {
 			baseFrom += `
   AND (u.email ILIKE $1 OR u.username ILIKE $1)`
-			countArgs = []any{"%" + search + "%"}
+			countArgs = []any{likePattern}
 		}
 	}
 

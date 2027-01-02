@@ -9,6 +9,7 @@ import (
 	"math"
 	"math/bits"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -369,6 +370,19 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		h.handleStreamingAwareError(c, status, code, message, streamStarted)
 		return
 	}
+
+	// Claude 桌面版自身的连通性探测不带任何 Claude Code 标记，转发到订阅账号只会被上游拒绝，故本地应答。
+	if apiKey.Group != nil && apiKey.Group.ClaudeCodeOnly && apiKey.Group.FallbackGroupID == nil &&
+		len(apiKey.CandidateGroupIDs()) <= 1 &&
+		isClaudeDesktopProbe(c.GetHeader("User-Agent"), parsedReq.MaxTokens) {
+		if reqStream {
+			sendMockInterceptStream(c, reqModel, InterceptTypeMaxTokensOneHaiku)
+		} else {
+			sendMockInterceptResponse(c, reqModel, InterceptTypeMaxTokensOneHaiku)
+		}
+		return
+	}
+
 	pricingGuardKind := service.BillingRequestKindToken
 	if service.IsChatCompletionsImageGenerationRequest(reqModel, channelMapping.MappedModel, nil) {
 		pricingGuardKind = service.BillingRequestKindImage
@@ -3372,6 +3386,12 @@ func isMaxTokensOneHaikuRequest(model string, maxTokens int) bool {
 	return maxTokens == 1 && isHaikuModel(model)
 }
 
+var claudeDesktopUAPattern = regexp.MustCompile(`\bClaude/\d.*\bElectron/\d`)
+
+func isClaudeDesktopProbe(userAgent string, maxTokens int) bool {
+	return maxTokens == 1 && claudeDesktopUAPattern.MatchString(userAgent)
+}
+
 // detectInterceptType 检测请求是否需要拦截，返回拦截类型
 // 参数说明：
 //   - body: 请求体字节
@@ -3455,12 +3475,18 @@ func sendMockInterceptStream(c *gin.Context, model string, interceptType Interce
 	var msgID string
 	var outputTokens int
 	var textDeltas []string
+	stopReason := "end_turn"
 
 	switch interceptType {
 	case InterceptTypeSuggestionMode:
 		msgID = generateRealisticMsgID()
 		outputTokens = 1
 		textDeltas = []string{""} // 空内容
+	case InterceptTypeMaxTokensOneHaiku:
+		msgID = generateRealisticMsgID()
+		outputTokens = 1
+		textDeltas = []string{"#"}
+		stopReason = "max_tokens"
 	default: // InterceptTypeWarmup
 		msgID = generateRealisticMsgID()
 		outputTokens = 2
@@ -3483,7 +3509,7 @@ func sendMockInterceptStream(c *gin.Context, model string, interceptType Interce
 	}
 
 	// Add final events
-	messageDeltaJSON := `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null,"stop_details":null},"usage":{"output_tokens":` + strconv.Itoa(outputTokens) + `}}`
+	messageDeltaJSON := `{"type":"message_delta","delta":{"stop_reason":` + strconv.Quote(stopReason) + `,"stop_sequence":null,"stop_details":null},"usage":{"output_tokens":` + strconv.Itoa(outputTokens) + `}}`
 
 	events = append(events,
 		`event: content_block_stop`+"\n"+`data: {"index":0,"type":"content_block_stop"}`,

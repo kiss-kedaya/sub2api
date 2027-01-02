@@ -199,11 +199,15 @@ func TestUserRepositoryListWithFilters_IDSearchExactFirstAndLastUsedAtOrder(t *t
 	require.Len(t, usersHash, 1)
 	require.Equal(t, target.ID, usersHash[0].ID)
 
-	// Verify userLastUsedAtOrderSQL emits backward index probe (ORDER BY ul.created_at DESC LIMIT 1)
-	// rather than correlated MAX(created_at).
+	// Verify userLastUsedAtOrderSQL uses equal range bounds and composite ordering
+	// on idx_usage_logs_user_created(user_id, created_at) rather than equality or MAX(created_at).
 	orderSQL := userLastUsedAtOrderSQL(pagination.SortOrderDesc)
-	require.Contains(t, orderSQL, "ORDER BY ul.created_at DESC LIMIT 1")
+	require.Contains(t, orderSQL, "WHERE ul.user_id BETWEEN users.id AND users.id ORDER BY ul.user_id DESC, ul.created_at DESC LIMIT 1")
+	require.Contains(t, orderSQL, "DESC NULLS LAST, users.id DESC")
 	require.NotContains(t, orderSQL, "MAX(created_at)")
+	ascOrderSQL := userLastUsedAtOrderSQL(pagination.SortOrderAsc)
+	require.Contains(t, ascOrderSQL, "WHERE ul.user_id BETWEEN users.id AND users.id ORDER BY ul.user_id DESC, ul.created_at DESC LIMIT 1")
+	require.Contains(t, ascOrderSQL, "ASC NULLS FIRST, users.id ASC")
 }
 
 func TestAccountRepositoryListWithFilters_IDSearchExactFirstAndSubsiteScope(t *testing.T) {

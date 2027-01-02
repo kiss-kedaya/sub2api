@@ -478,13 +478,19 @@ func (h *RedeemHandler) Export(c *gin.Context) {
 	}
 
 	const exportLimit = 10000
-	codes, total, err := h.adminService.ListRedeemCodes(c.Request.Context(), 1, exportLimit, codeType, status, search, sortBy, sortOrder)
+	// The repository caps each page at pagination.MaxPageSize, so read page by page
+	// while still enforcing the exportLimit memory guard against both reported total
+	// and accumulated rows.
+	codes, err := listPagesUpTo(func(page, pageSize int) ([]service.RedeemCode, int64, error) {
+		return h.adminService.ListRedeemCodes(c.Request.Context(), page, pageSize, codeType, status, search, sortBy, sortOrder)
+	}, func(code service.RedeemCode) int64 { return code.ID }, exportLimit)
 	if err != nil {
+		var limitErr *listAllPagesLimitError
+		if errors.As(err, &limitErr) {
+			response.BadRequest(c, fmt.Sprintf("export matches %d redeem codes; narrow the filters to %d or fewer", limitErr.Total, exportLimit))
+			return
+		}
 		response.ErrorFrom(c, err)
-		return
-	}
-	if total > exportLimit {
-		response.BadRequest(c, fmt.Sprintf("export matches %d redeem codes; narrow the filters to %d or fewer", total, exportLimit))
 		return
 	}
 

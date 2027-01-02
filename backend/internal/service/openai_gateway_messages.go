@@ -229,6 +229,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 		PreserveThinkingContent:    account.Platform == PlatformDeepseek,
 		PreserveSafetyCheck:        account.Platform == PlatformDeepseek,
 		PreservePromptCacheOptions: account.Platform == PlatformKimi,
+		FunctionToolChoiceOnly:     account.Platform == PlatformGrok,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("convert anthropic to responses: %w", err)

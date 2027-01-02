@@ -954,6 +954,8 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 						collectedTextParts = append(collectedTextParts, text)
 					}
 				}
+			} else {
+				mergeGeminiFrameWithoutParts(lastWithParts, parsed)
 			}
 			return nil, nil, false
 		},
@@ -1402,6 +1404,8 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 			if len(parts) > 0 {
 				lastWithParts = parsed
 				collectedParts = append(collectedParts, parts...)
+			} else {
+				mergeGeminiFrameWithoutParts(lastWithParts, parsed)
 			}
 			if len(parts) > 0 || strings.TrimSpace(extractGeminiFinishReason(parsed)) != "" {
 				meaningfulResponse = true

@@ -186,10 +186,9 @@ func (s *GrokQuotaService) probeUsage(ctx context.Context, accountID int64) (*Gr
 
 	snapshot := xai.ObserveQuotaHeaders(resp.Header, resp.StatusCode, "active_probe")
 	stampGrokQuotaSnapshotForPlan(account, snapshot, probeModel)
-	resetAt, limited := grokRateLimitResetAtForAccount(account, snapshot, time.Now())
-	if limited {
-		normalizeGrokExhaustedWindowResets(snapshot, resetAt, time.Now())
-	}
+	now := time.Now()
+	resetAt, limited := grokRateLimitResetAtForAccount(account, snapshot, now)
+	normalizeGrokSnapshotWindowResets(snapshot, resetAt, limited, now)
 	// A failed probe must not erase a previously observed snapshot.  401/403 and
 	// transport/server errors commonly carry no quota headers; only successful
 	// responses, or 429 responses with useful rate-limit headers, are safe to
