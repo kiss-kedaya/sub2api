@@ -17,6 +17,7 @@ function mountWordmark(props: {
   to?: string
   collapsed?: boolean
   variant?: 'sidebar' | 'header' | 'hero'
+  version?: string
 }) {
   const router = createRouter({
     history: createMemoryHistory(),
@@ -33,6 +34,7 @@ function mountWordmark(props: {
       to: props.variant && props.variant !== 'sidebar' ? props.to : (props.to ?? '/dashboard'),
       collapsed: props.collapsed ?? false,
       variant: props.variant,
+      version: props.version,
     },
     global: {
       plugins: [router],
@@ -145,6 +147,29 @@ describe('SidebarBrandWordmark component', () => {
     const cjkMonogram = cjk.get('.sidebar-brand-monogram')
     expect(cjkMonogram.text()).toBe('测')
     expect(cjkMonogram.classes()).toContain('sidebar-brand-monogram--cjk')
+  })
+
+  it('renders a restrained formatted version pill only in expanded sidebar mode and moves it to collapsed tooltip', () => {
+    const numeric = mountWordmark({ name: 'Sixoner.ai', version: '2.5.70' })
+    const badge = numeric.get('[data-testid="sidebar-version-badge"]')
+    expect(badge.text()).toBe('v2.5.70')
+    expect(badge.classes()).toContain('sidebar-version-pill')
+
+    const prefixed = mountWordmark({ name: 'Sixoner.ai', version: 'v2.5.70' })
+    expect(prefixed.get('[data-testid="sidebar-version-badge"]').text()).toBe('v2.5.70')
+
+    const preview = mountWordmark({ name: 'Sixoner.ai', version: 'local-preview' })
+    expect(preview.get('[data-testid="sidebar-version-badge"]').text()).toBe('local-preview')
+
+    const collapsed = mountWordmark({ name: 'Sixoner.ai', collapsed: true, version: '2.5.70' })
+    expect(collapsed.find('[data-testid="sidebar-version-badge"]').exists()).toBe(false)
+    expect(collapsed.get('.sidebar-brand-home-link').attributes('title')).toBe('Sixoner.ai (v2.5.70)')
+
+    const header = mountWordmark({ name: 'Sixoner.ai', variant: 'header', version: '2.5.70' })
+    expect(header.find('[data-testid="sidebar-version-badge"]').exists()).toBe(false)
+
+    const hero = mountWordmark({ name: 'Sixoner.ai', variant: 'hero', version: '2.5.70' })
+    expect(hero.find('[data-testid="sidebar-version-badge"]').exists()).toBe(false)
   })
 
   it('supports header and hero variants cleanly as inline spans or standalone links without duplicating CSS', async () => {

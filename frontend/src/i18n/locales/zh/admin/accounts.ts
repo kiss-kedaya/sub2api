@@ -920,6 +920,7 @@ export default {
         longContextShadowHint: '长上下文计费归母账号所有。选中的影子账号仍跟随母账号，筛选全量目标时同样如此。',
         longContextParentRequired: '选中的账号全部是影子账号，请选择母账号修改长上下文计费。',
         mixedPlatformWarning: '所选账号跨越多个平台（{platforms}）。显示的模型映射预设为合并结果——请确保映射对每个平台都适用。',
+        mixedPlatformGroupsHint: '已按所选账号平台交集自动筛选兼容分组。',
         autoSyncTitle: '上游模型自动同步',
         autoSyncHint: '按账号依次拉取上游模型列表，并用结果覆盖「模型限制」白名单。上游返回空列表时不会覆盖已有限制。',
         autoSyncEnabledLabel: '定时拉取并覆盖白名单',

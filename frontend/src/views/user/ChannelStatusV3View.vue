@@ -75,11 +75,21 @@
         </template>
       </UserPageHeader>
       <VendorStatusBanner @open-drawer="vendorDrawerOpen = true" />
-      <section class="signal-channel-toolbar flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-default bg-default px-3 py-2.5 shadow-(--app-shadow-card) dark:border-accented/85 sm:px-4">
+      <section class="signal-channel-toolbar flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-default bg-default px-3 py-2.5 shadow-(--app-shadow-card) dark:border-accented/85 sm:px-4">
         <div class="channel-range-switch rounded-xl" role="group" :aria-label="t('channelMonitorV2.timeRange')">
           <button v-for="option in ranges" :key="option.value" type="button" :aria-pressed="filter.range === option.value" @click="setRange(option.value)">{{ option.label }}</button>
         </div>
-        <span v-if="snapshot" class="ml-auto text-xs font-medium tabular-nums text-muted">{{ t('channelMonitorV3.summary', { success: summarySuccessText, cache: summaryCacheText }) }}</span>
+        <div class="w-44 max-sm:w-full">
+          <Select
+            :model-value="sortMode"
+            size="sm"
+            :options="sortOptions"
+            :aria-label="t('channelMonitorV3.sortLabel')"
+            data-testid="channel-status-sort-select"
+            @update:model-value="setSortMode"
+          />
+        </div>
+        <span v-if="snapshot" class="ml-auto text-xs font-medium tabular-nums text-muted max-sm:ml-0">{{ t('channelMonitorV3.summary', { success: summarySuccessText, cache: summaryCacheText }) }}</span>
       </section>
 
       <div
@@ -176,6 +186,7 @@ import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import Select, { type SelectOption, type SelectValue } from '@/components/common/Select.vue'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import * as api from '@/api/channelMonitorV2'
@@ -199,7 +210,14 @@ import {
   setViewCache,
 } from '@/utils/viewCache'
 import { formatMonitorPercent, metricHasCacheSamples } from '@/features/channel-monitor-v2/monitorFormat'
-import { buildChannelStatusLayout, channelStatusLayoutBlockKey } from '@/features/channel-monitor-v2/channelStatusLayout'
+import {
+  buildChannelStatusLayout,
+  channelStatusLayoutBlockKey,
+  isMonitorCardSortMode,
+  isMonitorRange,
+  sortPlatformSectionRows,
+  type MonitorCardSortMode,
+} from '@/features/channel-monitor-v2/channelStatusLayout'
 import type { GroupSignalSource } from '@/utils/groupRateSignals'
 
 const { t, locale } = useI18n()
@@ -217,22 +235,65 @@ const ranges = computed(() => [
   { value: '7d' as MonitorRange, label: t('channelMonitorV3.ranges.7d') },
   { value: '30d' as MonitorRange, label: t('channelMonitorV3.ranges.30d') },
 ])
-const MONITOR_V3_CACHE_KEY = 'user:monitor:v3:90m'
+const MONITOR_V3_RANGE_STORAGE_KEY = 'channel-status-v3:range'
+const MONITOR_V3_SORT_STORAGE_KEY = 'channel-status-v3:sort'
 const GROUPS_AVAILABLE_CACHE_KEY = 'user:groups:available'
 const GROUPS_RATES_CACHE_KEY = 'user:groups:rates'
 const MONITOR_WATCH_SUBS_CACHE_KEY = 'user:monitor:watchSubs'
+
+function monitorV3CacheKey(range: MonitorRange): string {
+  return `user:monitor:v3:${range}`
+}
+
+function readStoredRange(): MonitorRange {
+  if (typeof window === 'undefined') return '90m'
+  try {
+    const raw = window.localStorage.getItem(MONITOR_V3_RANGE_STORAGE_KEY)
+    return isMonitorRange(raw) ? raw : '90m'
+  } catch {
+    return '90m'
+  }
+}
+
+function readStoredSortMode(): MonitorCardSortMode {
+  if (typeof window === 'undefined') return 'default'
+  try {
+    const raw = window.localStorage.getItem(MONITOR_V3_SORT_STORAGE_KEY)
+    return isMonitorCardSortMode(raw) ? raw : 'default'
+  } catch {
+    return 'default'
+  }
+}
+
+function persistStorageValue(key: string, value: string): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(key, value)
+  } catch {
+    // Ignore storage quota or private-mode failures.
+  }
+}
 
 interface CachedMonitorV3 {
   snapshot: MonitorSnapshot
   matrix: MonitorMatrixResponse
 }
 
-const cachedMonitor = getViewCache<CachedMonitorV3>(MONITOR_V3_CACHE_KEY)
+const initialRange = readStoredRange()
+const sortMode = ref<MonitorCardSortMode>(readStoredSortMode())
+const sortOptions = computed<SelectOption[]>(() => [
+  { value: 'default', label: t('channelMonitorV3.sortOptions.default'), icon: 'i-kubai-arrow-up-down' },
+  { value: 'availability_desc', label: t('channelMonitorV3.sortOptions.availability_desc'), icon: 'i-kubai-arrow-up-down' },
+  { value: 'ttft_asc', label: t('channelMonitorV3.sortOptions.ttft_asc'), icon: 'i-kubai-arrow-up-down' },
+  { value: 'cache_desc', label: t('channelMonitorV3.sortOptions.cache_desc'), icon: 'i-kubai-arrow-up-down' },
+])
+
+const cachedMonitor = getViewCache<CachedMonitorV3>(monitorV3CacheKey(initialRange))
 const cachedGroups = getViewCache<Group[]>(GROUPS_AVAILABLE_CACHE_KEY)
 const cachedRates = getViewCache<Record<number, number>>(GROUPS_RATES_CACHE_KEY)
 const cachedWatchSubs = getViewCache<number[]>(MONITOR_WATCH_SUBS_CACHE_KEY)
 
-const filter = ref<MonitorFilter>({ range: '90m', platforms: [], groupIds: [], models: [] })
+const filter = ref<MonitorFilter>({ range: initialRange, platforms: [], groupIds: [], models: [] })
 const snapshot = ref<MonitorSnapshot | null>(cachedMonitor?.snapshot ?? null)
 const matrix = ref<MonitorMatrixResponse | null>(cachedMonitor?.matrix ?? null)
 const hasLoadedOnce = ref(Boolean(cachedMonitor))
@@ -304,7 +365,7 @@ const platformSections = computed(() => {
   }
   return [...grouped.entries()].map(([platform, sectionRows]) => ({
     platform,
-    rows: sectionRows,
+    rows: sortPlatformSectionRows(sectionRows, sortMode.value, compareMonitorRows),
   }))
 })
 const layoutBlocks = computed(() =>
@@ -353,7 +414,16 @@ function formatCompactTime(value?: string) {
   if (Number.isNaN(date.getTime())) return '-'
   return new Intl.DateTimeFormat(locale.value || undefined, { hour: '2-digit', minute: '2-digit', hour12: false }).format(date)
 }
-function setRange(value: MonitorRange) { filter.value = { ...filter.value, range: value } }
+function setRange(value: MonitorRange) {
+  persistStorageValue(MONITOR_V3_RANGE_STORAGE_KEY, value)
+  filter.value = { ...filter.value, range: value }
+}
+
+function setSortMode(value: SelectValue) {
+  const next: MonitorCardSortMode = isMonitorCardSortMode(value) ? value : 'default'
+  sortMode.value = next
+  persistStorageValue(MONITOR_V3_SORT_STORAGE_KEY, next)
+}
 
 function getUserRateMultiplier(groupId?: number) {
   if (!groupId) return null
@@ -468,6 +538,7 @@ async function reload(silent = true) {
   const request = new AbortController()
   controller = request
   const cacheGen = getViewCacheGeneration()
+  const requestedRange = filter.value.range
   refreshing.value = true
   if (!silent) loading.value = true
   try {
@@ -479,13 +550,11 @@ async function reload(silent = true) {
     snapshot.value = nextSnapshot
     matrix.value = nextMatrix
     hasLoadedOnce.value = true
-    if (filter.value.range === '90m') {
-      setViewCache(
-        MONITOR_V3_CACHE_KEY,
-        { snapshot: nextSnapshot, matrix: nextMatrix },
-        { generation: cacheGen },
-      )
-    }
+    setViewCache(
+      monitorV3CacheKey(requestedRange),
+      { snapshot: nextSnapshot, matrix: nextMatrix },
+      { generation: cacheGen },
+    )
     scheduleRefresh(nextSnapshot.coverage.bootstrap?.active ? 10 : nextSnapshot.config.refresh_interval_seconds)
   } catch (error) {
     const e = error as { name?: string; code?: string }

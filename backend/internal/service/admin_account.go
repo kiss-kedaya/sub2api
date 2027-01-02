@@ -348,7 +348,11 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 	}
 	autoPauseOnExpired := source.AutoPauseOnExpired
 	groups, groupIDs := duplicateAccountGroups(source)
-	if err := s.ValidateAccountGroupBindings(ctx, groupIDs); err != nil {
+	if len(groupIDs) > 0 && s.groupRepo != nil {
+		if err := s.validateAccountGroupPlatforms(ctx, []*Account{source}, groupIDs, nil); err != nil {
+			return nil, err
+		}
+	} else if err := s.ValidateAccountGroupBindings(ctx, groupIDs); err != nil {
 		return nil, err
 	}
 	proxyID := source.ProxyID
@@ -781,13 +785,6 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 		}
 	}
 
-	// 检查混合渠道风险（除非用户已确认）
-	if len(groupIDs) > 0 && !createInput.SkipMixedChannelCheck {
-		if err := s.checkMixedChannelRisk(ctx, 0, createInput.Platform, groupIDs); err != nil {
-			return nil, err
-		}
-	}
-
 	// 校验并规范化请求头覆写配置（header 名小写化、格式检查）
 	if err := NormalizeHeaderOverrideCredentials(createInput.Credentials); err != nil {
 		return nil, err
@@ -808,8 +805,16 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err := s.PrepareOAuthAdmission(ctx, account); err != nil {
 		return nil, err
 	}
-	if err := s.ValidateAccountGroupBindings(ctx, groupIDs); err != nil {
-		return nil, err
+	if len(groupIDs) > 0 {
+		if err := s.validateAccountGroupPlatforms(ctx, []*Account{account}, groupIDs, nil); err != nil {
+			return nil, err
+		}
+		// 检查混合渠道风险（除非用户已确认）
+		if !createInput.SkipMixedChannelCheck {
+			if err := s.checkMixedChannelRisk(ctx, 0, createInput.Platform, groupIDs); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if err := s.accountRepo.Create(ctx, account); err != nil {
 		return nil, err
@@ -958,6 +963,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		}
 	}
 	wasOveragesEnabled := account.IsOveragesEnabled()
+	wasMixedScheduling := account.IsMixedSchedulingEnabled()
 
 	if input.Name != "" {
 		account.Name = input.Name
@@ -1233,12 +1239,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		account.AutoPauseOnExpired = *input.AutoPauseOnExpired
 	}
 
-	// 先验证分组是否存在（在任何写操作之前）
-	if input.GroupIDs != nil {
-		if err := s.validateGroupIDsExist(ctx, *input.GroupIDs); err != nil {
-			return nil, err
-		}
-		if err := s.ValidateAccountGroupBindings(ctx, *input.GroupIDs); err != nil {
+	// 先验证分组是否存在以及平台是否兼容（在任何写操作之前）
+	if input.GroupIDs != nil && len(*input.GroupIDs) > 0 {
+		if err := s.validateAccountGroupPlatforms(ctx, []*Account{account}, *input.GroupIDs, nil); err != nil {
 			return nil, err
 		}
 
@@ -1247,6 +1250,10 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			if err := s.checkMixedChannelRisk(ctx, account.ID, account.Platform, *input.GroupIDs); err != nil {
 				return nil, err
 			}
+		}
+	} else if input.GroupIDs == nil && wasMixedScheduling && !account.IsMixedSchedulingEnabled() && len(account.GroupIDs) > 0 && s.groupRepo != nil {
+		if err := s.validateAccountGroupPlatforms(ctx, []*Account{account}, account.GroupIDs, nil); err != nil {
+			return nil, err
 		}
 	}
 
@@ -1334,11 +1341,19 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	return updated, nil
 }
 
-// UpdateAccountExtra 仅对 Extra JSONB 做 key 级合并，避免覆盖其它运行态键
-// （如 model_rate_limits / passive_usage_* 等）。
-func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, updates map[string]any) error {
+// ValidateAccountExtraUpdate 预校验 Extra 增量补丁（不写库、不修改入参 map）。
+func (s *adminServiceImpl) ValidateAccountExtraUpdate(ctx context.Context, id int64, updates map[string]any) error {
+	_, _, err := s.prepareAccountExtraUpdate(ctx, id, updates)
+	return err
+}
+
+func (s *adminServiceImpl) prepareAccountExtraUpdate(ctx context.Context, id int64, rawUpdates map[string]any) (map[string]any, *Account, error) {
 	if err := s.requireAccountOwnerAccess(ctx, id); err != nil {
-		return err
+		return nil, nil, err
+	}
+	updates := make(map[string]any, len(rawUpdates))
+	for k, v := range rawUpdates {
+		updates[k] = v
 	}
 	updates = StripCustomUsageManaged(updates, CustomUsageExtraKey)
 	updates = MergeOpenAICodexTicketExtra(updates, nil)
@@ -1359,7 +1374,7 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 	if _, hasRateInt := updates[UpstreamBillingProbeIntervalMinutesExtraKey]; hasRateInt {
 		val, hasVal, err := parseStrictProbeIntervalExtraValue(updates[UpstreamBillingProbeIntervalMinutesExtraKey], false)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		rateIntSet = true
 		if hasVal {
@@ -1372,7 +1387,7 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 	if _, hasBalInt := updates[UpstreamBillingProbeBalanceIntervalMinutesExtraKey]; hasBalInt {
 		val, hasVal, err := parseStrictProbeIntervalExtraValue(updates[UpstreamBillingProbeBalanceIntervalMinutesExtraKey], true)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		balIntSet = true
 		if hasVal {
@@ -1397,10 +1412,10 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 	if rateIntSet || balIntSet {
 		account, err := loadAccount()
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		if (rateIntVal > 0 || balIntVal > 0) && !isUpstreamBillingProbeAccount(account) {
-			return ErrUpstreamBillingProbeAccountInvalid
+			return nil, nil, ErrUpstreamBillingProbeAccountInvalid
 		}
 		if isUpstreamBillingProbeAccount(account) && account.Extra != nil {
 			effRate := rateIntVal
@@ -1427,58 +1442,90 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 	if _, exists := updates[openAILongContextBillingEnabledKey]; exists {
 		account, err := loadAccount()
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		if err := ValidateOpenAILongContextBillingExtra(account.Platform, updates); err != nil {
-			return err
+			return nil, nil, err
 		}
 	}
 	if _, exists := updates[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]; exists {
 		account, err := loadAccount()
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		if err := ValidateOpenAIIgnoreDefaultServiceTierDowngradeAccountExtra(account.Platform, account.Type, updates); err != nil {
-			return err
+			return nil, nil, err
 		}
 		if account.IsOpenAIApiKey() && updates[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey] == true {
 			if err := validateOpenAITierEndpoint(account.Credentials); err != nil {
-				return err
+				return nil, nil, err
 			}
 		}
 	}
 	if err := ValidateModelWhitelistAutoSyncExtra(updates); err != nil {
-		return err
+		return nil, nil, err
 	}
 	if err := ValidateUpstreamRateGuardExtra(updates); err != nil {
-		return err
+		return nil, nil, err
 	}
 	if err := ValidateAccountCircuitBreakerExtra(updates); err != nil {
-		return err
+		return nil, nil, err
 	}
 	if err := ValidateCountTokensRateLimitFallbackExtra(updates); err != nil {
-		return err
+		return nil, nil, err
 	}
 	if err := ValidateUpstreamBalanceAlertExtra(updates); err != nil {
+		return nil, nil, err
+	}
+	if s.groupRepo != nil && bulkDisablesMixedScheduling(updates) {
+		account, err := loadAccount()
+		if err != nil {
+			return nil, nil, err
+		}
+		if account != nil && account.Platform == PlatformAntigravity && account.IsMixedSchedulingEnabled() && len(account.GroupIDs) > 0 {
+			if err := s.validateAccountGroupPlatforms(ctx, []*Account{account}, account.GroupIDs, updates); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	return updates, loadedAccount, nil
+}
+
+// UpdateAccountExtra 仅对 Extra JSONB 做 key 级合并，避免覆盖其它运行态键
+// （如 model_rate_limits / passive_usage_* 等）。
+func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, updates map[string]any) error {
+	sanitized, loadedAccount, err := s.prepareAccountExtraUpdate(ctx, id, updates)
+	if err != nil {
 		return err
 	}
-	if len(updates) == 0 {
+	if len(sanitized) == 0 {
 		return nil
 	}
-	if err := s.accountRepo.UpdateExtra(ctx, id, updates); err != nil {
+	if err := s.accountRepo.UpdateExtra(ctx, id, sanitized); err != nil {
 		return err
 	}
-	if disabled, ok := updates[AccountExtraKeyCircuitBreakerEnabled].(bool); ok && !disabled {
+	loadAccount := func() (*Account, error) {
+		if loadedAccount != nil {
+			return loadedAccount, nil
+		}
+		account, loadErr := s.accountRepo.GetByID(ctx, id)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		loadedAccount = account
+		return loadedAccount, nil
+	}
+	if disabled, ok := sanitized[AccountExtraKeyCircuitBreakerEnabled].(bool); ok && !disabled {
 		snapshot, loadErr := loadAccount()
 		if loadErr != nil {
 			slog.Warn("account_circuit_breaker_disable_load_account_failed", "account_id", id, "error", loadErr)
 		}
 		s.reconcileDisabledCircuitBreakerForID(ctx, id, snapshot)
 	}
-	if _, touchedRateGuard := updates[UpstreamRateGuardExtraKey]; touchedRateGuard {
+	if _, touchedRateGuard := sanitized[UpstreamRateGuardExtraKey]; touchedRateGuard {
 		evaluateAndApplyAccountUpstreamRateGuard(ctx, s.accountRepo, s.groupRepo, id, timezone.Now())
 	}
-	if _, touchedBalanceAlert := updates[UpstreamBalanceAlertExtraKey]; touchedBalanceAlert {
+	if _, touchedBalanceAlert := sanitized[UpstreamBalanceAlertExtraKey]; touchedBalanceAlert {
 		reconcileAccountUpstreamBalancePauseOnConfigChange(ctx, s.accountRepo, id)
 	}
 	return nil
@@ -1558,22 +1605,24 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	if len(input.AccountIDs) == 0 {
 		return result, nil
 	}
-	if input.GroupIDs != nil {
-		if err := s.validateGroupIDsExist(ctx, *input.GroupIDs); err != nil {
+	var targetGroups []*Group
+	if input.GroupIDs != nil && len(*input.GroupIDs) > 0 {
+		loadedGroups, err := s.loadBindableGroups(ctx, *input.GroupIDs)
+		if err != nil {
 			return nil, err
 		}
-		if err := s.ValidateAccountGroupBindings(ctx, *input.GroupIDs); err != nil {
-			return nil, err
-		}
+		targetGroups = loadedGroups
 	}
 	openAISettings, err := normalizeBulkOpenAISettings(input)
 	if err != nil {
 		return nil, err
 	}
 
-	needMixedChannelCheck := input.GroupIDs != nil && !input.SkipMixedChannelCheck
+	needGroupPlatformCheck := len(targetGroups) > 0
+	bulkDisablingMixedScheduling := input.GroupIDs == nil && s.groupRepo != nil && bulkDisablesMixedScheduling(input.Extra)
+	needMixedChannelCheck := needGroupPlatformCheck && !input.SkipMixedChannelCheck
 
-	// 预取所有目标账号，供凭据守卫/代理守卫/混合渠道检查共用，避免多次 DB 查询。
+	// 预取所有目标账号，供凭据守卫/代理守卫/分组平台校验/混合渠道检查共用，避免多次 DB 查询。
 	_, _, scoped := AccountOwnerScopeDetail(ctx)
 	extraRateInt, hasExtraRateInt := ExtractUpstreamBillingProbeIntervalOverride(input.Extra, UpstreamBillingProbeIntervalMinutesExtraKey)
 	extraBalInt, hasExtraBalInt := ExtractUpstreamBillingProbeIntervalOverride(input.Extra, UpstreamBillingProbeBalanceIntervalMinutesExtraKey)
@@ -1585,7 +1634,7 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		bulkDisablingCircuitBreaker = true
 	}
 	var cachedTargets []*Account
-	if scoped || len(input.Credentials) > 0 || input.ProxyID != nil || needMixedChannelCheck || openAISettings.any() || input.ProbeEnabled != nil || input.RateMultiplier != nil || hasPositiveProbeInterval || bulkDisablingCircuitBreaker {
+	if scoped || len(input.Credentials) > 0 || input.ProxyID != nil || needGroupPlatformCheck || bulkDisablingMixedScheduling || openAISettings.any() || input.ProbeEnabled != nil || input.RateMultiplier != nil || hasPositiveProbeInterval || bulkDisablingCircuitBreaker {
 		loaded, err := s.accountRepo.GetByIDs(ctx, input.AccountIDs)
 		if err != nil {
 			return nil, err
@@ -1644,6 +1693,30 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 			if acc != nil && acc.IsCredentialShadow() {
 				return nil, infraerrors.Newf(http.StatusBadRequest, "SPARK_SHADOW_PROXY_INHERITED",
 					"spark shadow account %d proxy is inherited from its parent and cannot be set in bulk; manage it on the parent account", acc.ID)
+			}
+		}
+	}
+
+	if needGroupPlatformCheck {
+		targets := make([]*Account, 0, len(input.AccountIDs))
+		for _, accountID := range input.AccountIDs {
+			account, ok := targetsByID[accountID]
+			if !ok {
+				return nil, ErrAccountNotFound
+			}
+			targets = append(targets, account)
+		}
+		if err := checkAccountsGroupCompatibility(targets, targetGroups, input.Extra); err != nil {
+			return nil, err
+		}
+	} else if bulkDisablingMixedScheduling {
+		for _, accountID := range input.AccountIDs {
+			account := targetsByID[accountID]
+			if account == nil || account.Platform != PlatformAntigravity || !account.IsMixedSchedulingEnabled() || len(account.GroupIDs) == 0 {
+				continue
+			}
+			if err := s.validateAccountGroupPlatforms(ctx, []*Account{account}, account.GroupIDs, input.Extra); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -2192,27 +2265,25 @@ func (s *adminServiceImpl) CreateShadow(ctx context.Context, parentID int64, opt
 	// 显式指定 GroupIDs 时,与 UpdateAccount 对齐先校验存在性(创建前),避免建出影子后再因无效组
 	// 失败而留下孤儿影子(一母一影唯一索引会挡住重试)——外审 C/P1。
 	groupIDs := opts.GroupIDs
-	if len(groupIDs) > 0 {
-		if s.groupRepo != nil {
-			if err := s.validateGroupIDsExist(ctx, groupIDs); err != nil {
-				return nil, err
-			}
-		}
-	} else if len(parent.GroupIDs) > 0 {
-		groupIDs = append([]int64(nil), parent.GroupIDs...)
-	} else if s.groupRepo != nil {
-		defaultGroupName := PlatformOpenAI + "-default"
-		if groups, gerr := s.groupRepo.ListActiveByPlatform(ctx, PlatformOpenAI); gerr == nil {
-			for _, g := range groups {
-				if g.Name == defaultGroupName {
-					groupIDs = []int64{g.ID}
-					break
+	needGroupValidation := len(groupIDs) > 0
+	if len(groupIDs) == 0 {
+		if len(parent.GroupIDs) > 0 {
+			groupIDs = append([]int64(nil), parent.GroupIDs...)
+			needGroupValidation = true
+		} else if s.groupRepo != nil {
+			defaultGroupName := PlatformOpenAI + "-default"
+			if groups, gerr := s.groupRepo.ListActiveByPlatform(ctx, PlatformOpenAI); gerr == nil {
+				for _, g := range groups {
+					if g.SubsiteID != nil && *g.SubsiteID > 0 {
+						continue
+					}
+					if g.Name == defaultGroupName {
+						groupIDs = []int64{g.ID}
+						break
+					}
 				}
 			}
 		}
-	}
-	if err := s.ValidateAccountGroupBindings(ctx, groupIDs); err != nil {
-		return nil, err
 	}
 
 	// 4. 构造影子账号（安全不变量：Credentials 恒不含 auth token，仅含 model_mapping）。
@@ -2224,6 +2295,15 @@ func (s *adminServiceImpl) CreateShadow(ctx context.Context, parentID int64, opt
 	}
 	if runes := []rune(name); len(runes) > 100 {
 		name = string(runes[:100])
+	}
+	if len(groupIDs) > 0 {
+		if needGroupValidation && s.groupRepo != nil {
+			if err := s.validateAccountGroupPlatforms(ctx, []*Account{{Name: name, Platform: PlatformOpenAI}}, groupIDs, nil); err != nil {
+				return nil, err
+			}
+		} else if err := s.ValidateAccountGroupBindings(ctx, groupIDs); err != nil {
+			return nil, err
+		}
 	}
 	// 并发未指定(<=0)时继承母账号，避免 0 被限流器解读为"无限并发"（外审 F3）。
 	concurrency := opts.Concurrency
@@ -2357,37 +2437,123 @@ func (s *adminServiceImpl) checkMixedChannelRisk(ctx context.Context, currentAcc
 	return nil
 }
 
-func (s *adminServiceImpl) validateGroupIDsExist(ctx context.Context, groupIDs []int64) error {
-	if len(groupIDs) == 0 {
-		return nil
+func isOpenAICompatGeminiGroupAccountPlatform(platform string) bool {
+	switch platform {
+	case PlatformOpenAI, PlatformGrok, PlatformKimi, PlatformZhipu, PlatformDeepseek:
+		return true
+	default:
+		return false
 	}
-	if s.groupRepo == nil {
-		return errors.New("group repository not configured")
-	}
+}
 
-	if batchReader, ok := s.groupRepo.(groupExistenceBatchReader); ok {
-		existsByID, err := batchReader.ExistsByIDs(ctx, groupIDs)
-		if err != nil {
-			return fmt.Errorf("check groups exists: %w", err)
+func isAccountPlatformCompatibleWithGroup(accountPlatform string, mixedScheduling bool, groupPlatform string) bool {
+	if accountPlatform == "" || groupPlatform == "" || accountPlatform == PlatformComposite {
+		return false
+	}
+	if groupPlatform == PlatformComposite {
+		return isConcreteRequestPlatform(accountPlatform)
+	}
+	if groupPlatform == accountPlatform {
+		return true
+	}
+	if accountPlatform == PlatformAntigravity && mixedScheduling {
+		return groupPlatform == PlatformAnthropic || groupPlatform == PlatformGemini
+	}
+	// Fork 6531df29bf: OpenAI-compatible custom accounts (openai/grok/kimi/zhipu/deepseek)
+	// may join Gemini-labeled groups (aligned with GroupSelector.vue).
+	if groupPlatform == PlatformGemini && isOpenAICompatGeminiGroupAccountPlatform(accountPlatform) {
+		return true
+	}
+	return false
+}
+
+func accountEffectiveMixedScheduling(account *Account, extraUpdates map[string]any) bool {
+	if account == nil || account.Platform != PlatformAntigravity {
+		return false
+	}
+	if v, exists := extraUpdates["mixed_scheduling"]; exists {
+		enabled, ok := v.(bool)
+		return ok && enabled
+	}
+	return account.IsMixedSchedulingEnabled()
+}
+
+func bulkDisablesMixedScheduling(extraUpdates map[string]any) bool {
+	v, exists := extraUpdates["mixed_scheduling"]
+	if !exists {
+		return false
+	}
+	enabled, ok := v.(bool)
+	return !ok || !enabled
+}
+
+func checkAccountsGroupCompatibility(accounts []*Account, groups []*Group, extraUpdates map[string]any) error {
+	for _, account := range accounts {
+		if account == nil {
+			continue
 		}
-		for _, groupID := range groupIDs {
-			if groupID <= 0 || !existsByID[groupID] {
-				return fmt.Errorf("get group: %w", ErrGroupNotFound)
+		mixed := accountEffectiveMixedScheduling(account, extraUpdates)
+		for _, group := range groups {
+			if !isAccountPlatformCompatibleWithGroup(account.Platform, mixed, group.Platform) {
+				return infraerrors.BadRequest(
+					"ACCOUNT_GROUP_PLATFORM_MISMATCH",
+					fmt.Sprintf("account %q (platform %s) cannot be bound to group %q (platform %s)", account.Name, account.Platform, group.Name, group.Platform),
+				)
 			}
-		}
-		return nil
-	}
-
-	for _, groupID := range groupIDs {
-		if _, err := s.groupRepo.GetByID(ctx, groupID); err != nil {
-			return fmt.Errorf("get group: %w", err)
 		}
 	}
 	return nil
 }
 
+func (s *adminServiceImpl) loadBindableGroups(ctx context.Context, groupIDs []int64) ([]*Group, error) {
+	if len(groupIDs) == 0 {
+		return nil, nil
+	}
+	if s.groupRepo == nil {
+		return nil, errors.New("group repository not configured")
+	}
+	seen := make(map[int64]struct{}, len(groupIDs))
+	groups := make([]*Group, 0, len(groupIDs))
+	for _, groupID := range groupIDs {
+		if groupID <= 0 {
+			return nil, fmt.Errorf("get group: %w", ErrGroupNotFound)
+		}
+		if _, ok := seen[groupID]; ok {
+			continue
+		}
+		seen[groupID] = struct{}{}
+		group, err := s.groupRepo.GetByIDLite(ctx, groupID)
+		if err != nil {
+			return nil, fmt.Errorf("get group: %w", err)
+		}
+		if group == nil {
+			return nil, fmt.Errorf("get group: %w", ErrGroupNotFound)
+		}
+		if group.SubsiteID != nil && *group.SubsiteID > 0 {
+			return nil, ErrSubsiteSelfOperatedIsolation
+		}
+		if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple && !IsGroupBindableInSimpleMode(group) {
+			return nil, infraerrors.BadRequest("SIMPLE_MODE_GROUP_NOT_BINDABLE", "composite groups cannot be bound in simple mode")
+		}
+		groups = append(groups, group)
+	}
+	return groups, nil
+}
+
+func (s *adminServiceImpl) validateAccountGroupPlatforms(ctx context.Context, accounts []*Account, groupIDs []int64, extraUpdates map[string]any) error {
+	if len(groupIDs) == 0 {
+		return nil
+	}
+	groups, err := s.loadBindableGroups(ctx, groupIDs)
+	if err != nil {
+		return err
+	}
+	return checkAccountsGroupCompatibility(accounts, groups, extraUpdates)
+}
+
 // ValidateAccountGroupBindings is the shared fail-closed policy boundary for
-// every account path that accepts explicit group bindings.
+// every account path that accepts explicit group bindings (including read-filter
+// subsite self-operated isolation and simple-mode checks).
 func (s *adminServiceImpl) ValidateAccountGroupBindings(ctx context.Context, groupIDs []int64) error {
 	if len(groupIDs) == 0 {
 		return nil

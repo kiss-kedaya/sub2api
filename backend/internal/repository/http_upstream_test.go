@@ -702,6 +702,41 @@ func (s *HTTPUpstreamSuite) TestLongStreamProfileUsesSharedHTTP2KeepAlive() {
 	require.Equal(s.T(), upstreamProtocolModeLongStreamH2, entry.protocolMode)
 }
 
+func (s *HTTPUpstreamSuite) TestLongStreamProfileStrictGoogleHostGate() {
+	s.cfg.Gateway = config.GatewayConfig{
+		ResponseHeaderTimeout: 600,
+		OpenAIHTTP2: config.GatewayOpenAIHTTP2Config{
+			Enabled: false,
+		},
+	}
+	svc := s.newService()
+
+	for _, officialHost := range []string{
+		"generativelanguage.googleapis.com",
+		"cloudcode-pa.googleapis.com",
+		"daily-cloudcode-pa.googleapis.com",
+		"us-central1-aiplatform.googleapis.com",
+	} {
+		entry, err := svc.getClientEntry("", 1, 1, service.HTTPUpstreamProfileLongStream, false, false, officialHost)
+		require.NoError(s.T(), err, officialHost)
+		require.Equal(s.T(), upstreamProtocolModeLongStreamH2, entry.protocolMode, officialHost)
+		transport, ok := entry.client.Transport.(*http.Transport)
+		require.True(s.T(), ok, "expected *http.Transport for %s", officialHost)
+		require.True(s.T(), transport.ForceAttemptHTTP2, officialHost)
+	}
+
+	for _, thirdPartyHost := range []string{
+		"gemini-relay.example.com",
+		"generativelanguage.googleapis.com.relay.example",
+		"mygoogleapis.com",
+	} {
+		entry, err := svc.getClientEntry("", 1, 1, service.HTTPUpstreamProfileLongStream, false, false, thirdPartyHost)
+		require.NoError(s.T(), err, thirdPartyHost)
+		require.Equal(s.T(), upstreamProtocolModeDefault, entry.protocolMode,
+			"third-party host %s must stay on default protocol mode without H2 PING", thirdPartyHost)
+	}
+}
+
 func (s *HTTPUpstreamSuite) TestOpenAIProfileCustomHeaderTimeout() {
 	s.cfg.Gateway = config.GatewayConfig{
 		ResponseHeaderTimeout:       600,

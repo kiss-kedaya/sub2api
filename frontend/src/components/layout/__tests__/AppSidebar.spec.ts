@@ -1271,4 +1271,95 @@ describe('AppSidebar in-place collapsible admin navigation', () => {
     expect(componentSource).toContain("html.dark .console-sidebar [data-slot='link'][aria-current='page']")
     expect(componentSource).toContain('box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.055), inset 0 0 0 1px rgb(255 255 255 / 0.05);')
   })
+
+  it('shows the sidebar version pill strictly to main-site admins in expanded state and hides it from users, subsites, and collapsed rail', async () => {
+    sidebarAppState.siteName = 'Sixoner.ai'
+    sidebarAppState.siteVersion = '2.5.70'
+    sidebarAppState.subsiteId = 0
+    sidebarAppState.sidebarCollapsed = false
+    sidebarAppState.cachedPublicSettings = {
+      model_plaza_enabled: true,
+      subsite_enabled: true,
+      custom_menu_items: [],
+      version: '2.5.70',
+    }
+
+    // 1. Main-site admin expanded: renders formatted version pill
+    sidebarAuthState.isAdmin = true
+    sidebarAuthState.isAdminObserver = false
+    sidebarAuthState.isSubsiteUser = false
+    sidebarAuthState.ownsSubsite = false
+    sidebarAuthState.user = { id: 1, role: 'admin', email: 'admin@example.test', username: 'admin' }
+    const { wrapper: adminExpanded } = mountSidebar('/admin/dashboard')
+    await flushPromises()
+    expect(adminExpanded.get('[data-testid="sidebar-version-badge"]').text()).toBe('v2.5.70')
+    adminExpanded.unmount()
+
+    // 2. Main-site admin collapsed: hides body pill, keeps tooltip on monogram
+    sidebarAppState.sidebarCollapsed = true
+    const { wrapper: adminCollapsed } = mountSidebar('/admin/dashboard')
+    await flushPromises()
+    expect(adminCollapsed.find('[data-testid="sidebar-version-badge"]').exists()).toBe(false)
+    expect(adminCollapsed.get('.sidebar-brand-home-link').attributes('title')).toBe('Sixoner.ai (v2.5.70)')
+    adminCollapsed.unmount()
+
+    // 3. Regular user (and subsite owner) expanded: zero version in DOM
+    sidebarAppState.sidebarCollapsed = false
+    sidebarAuthState.isAdmin = false
+    sidebarAuthState.ownsSubsite = true
+    sidebarAuthState.user = { id: 900301, role: 'user', email: 'owner@example.test', username: 'owner' }
+    const { wrapper: userExpanded } = mountSidebar('/dashboard')
+    await flushPromises()
+    expect(userExpanded.find('[data-testid="sidebar-version-badge"]').exists()).toBe(false)
+    expect(userExpanded.get('.sidebar-brand').text()).not.toContain('2.5.70')
+    userExpanded.unmount()
+
+    // 4. Subsite mode (tenant-isolated host or subsite user): zero version even if role were admin
+    sidebarAuthState.isAdmin = true
+    sidebarAppState.subsiteId = 12
+    sidebarAppState.cachedPublicSettings = {
+      ...sidebarAppState.cachedPublicSettings,
+      tenant_isolated: true,
+      subsite_id: 12,
+    }
+    const { wrapper: subsiteHost } = mountSidebar('/admin/dashboard')
+    await flushPromises()
+    expect(subsiteHost.find('[data-testid="sidebar-version-badge"]').exists()).toBe(false)
+    expect(subsiteHost.get('.sidebar-brand').text()).not.toContain('2.5.70')
+    subsiteHost.unmount()
+
+    sidebarAppState.subsiteId = 0
+    sidebarAppState.cachedPublicSettings = {
+      ...sidebarAppState.cachedPublicSettings,
+      tenant_isolated: false,
+      subsite_id: 0,
+    }
+    sidebarAuthState.isSubsiteUser = true
+    const { wrapper: subsiteUser } = mountSidebar('/dashboard')
+    await flushPromises()
+    expect(subsiteUser.find('[data-testid="sidebar-version-badge"]').exists()).toBe(false)
+    expect(subsiteUser.get('.sidebar-brand').text()).not.toContain('2.5.70')
+    subsiteUser.unmount()
+
+    // 5. Read-only admin observer: zero version in DOM
+    sidebarAuthState.isSubsiteUser = false
+    sidebarAuthState.isAdmin = true
+    sidebarAuthState.isAdminObserver = true
+    sidebarAuthState.user = { id: 2, role: 'admin', email: 'observer@example.test', username: 'observer' }
+    const { wrapper: adminObserver } = mountSidebar('/admin/usage')
+    await flushPromises()
+    expect(adminObserver.find('[data-testid="sidebar-version-badge"]').exists()).toBe(false)
+    expect(adminObserver.get('.sidebar-brand').text()).not.toContain('2.5.70')
+    adminObserver.unmount()
+
+    // 6. Fail-closed before publicSettingsLoaded resolves (prevents subsite pre-load flash)
+    sidebarAuthState.isAdminObserver = false
+    sidebarAuthState.user = { id: 1, role: 'admin', email: 'admin@example.test', username: 'admin' }
+    sidebarAppState.publicSettingsLoaded = false
+    const { wrapper: preLoad } = mountSidebar('/admin/dashboard')
+    await flushPromises()
+    expect(preLoad.find('[data-testid="sidebar-version-badge"]').exists()).toBe(false)
+    expect(preLoad.get('.sidebar-brand').text()).not.toContain('2.5.70')
+    preLoad.unmount()
+  })
 })

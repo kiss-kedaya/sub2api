@@ -998,6 +998,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		}
 		requestIDHeader = idHeader
 
+		upstreamReq = withOfficialGoogleLongStreamProfile(upstreamReq)
 		upstreamReq = applySelfOperatedAccountOutboundGuard(upstreamReq, account)
 		resp, err = s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
 		releaseUpstreamRequestPayload(upstreamReq, resp)
@@ -1719,6 +1720,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		}
 		requestIDHeader = idHeader
 
+		upstreamReq = withOfficialGoogleLongStreamProfile(upstreamReq)
 		upstreamReq = applySelfOperatedAccountOutboundGuard(upstreamReq, account)
 		resp, err = s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
 		releaseUpstreamRequestPayload(upstreamReq, resp)

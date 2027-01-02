@@ -271,6 +271,7 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 				}
 			}
 
+			retryReq = withOfficialGoogleLongStreamProfile(retryReq)
 			retryReq = applySelfOperatedAccountOutboundGuard(retryReq, p.account)
 			retryResp, retryErr := p.httpUpstream.Do(retryReq, p.proxyURL, p.account.ID, p.account.Concurrency)
 			releaseUpstreamRequestPayload(retryReq, retryResp)
@@ -519,6 +520,7 @@ func (s *AntigravityGatewayService) handleSingleAccountRetryInPlace(
 			break
 		}
 
+		retryReq = withOfficialGoogleLongStreamProfile(retryReq)
 		retryReq = applySelfOperatedAccountOutboundGuard(retryReq, p.account)
 		retryResp, retryErr := p.httpUpstream.Do(retryReq, p.proxyURL, p.account.ID, p.account.Concurrency)
 		releaseUpstreamRequestPayload(retryReq, retryResp)
@@ -678,6 +680,7 @@ urlFallbackLoop:
 				return nil, err
 			}
 
+			upstreamReq = withOfficialGoogleLongStreamProfile(upstreamReq)
 			upstreamReq = applySelfOperatedAccountOutboundGuard(upstreamReq, p.account)
 			resp, err = p.httpUpstream.Do(upstreamReq, p.proxyURL, p.account.ID, p.account.Concurrency)
 			releaseUpstreamRequestPayload(upstreamReq, resp)

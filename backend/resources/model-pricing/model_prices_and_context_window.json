@@ -2603,10 +2603,16 @@
     "supports_service_tier": true
   },
   "gemini-3.8-flash": {
-    "input_cost_per_token": 7.5e-07,
+    "cache_read_input_token_cost": 1.5e-07,
+    "cache_read_input_token_cost_priority": 2.7e-07,
+    "input_cost_per_token": 1.5e-06,
+    "input_cost_per_token_priority": 2.7e-06,
     "litellm_provider": "gemini",
     "mode": "chat",
-    "output_cost_per_token": 3.75e-06
+    "output_cost_per_token": 7.5e-06,
+    "output_cost_per_token_priority": 1.35e-05,
+    "supports_prompt_caching": true,
+    "supports_service_tier": true
   },
   "gemini-4-argon": {
     "cache_read_input_token_cost": 2e-07,

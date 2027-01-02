@@ -136,7 +136,7 @@ func TestGeminiR4NativeHandlerRegressionsSettleOnce(t *testing.T) {
 			}
 			if strings.HasPrefix(tc.name, "chat-string-prelude/") {
 				require.NotContains(t, rec.Body.String(), `"error"`)
-				require.InDelta(t, 0.000015, actualCost, 1e-12)
+				require.InDelta(t, 0.00003, actualCost, 1e-12)
 				if strings.HasSuffix(tc.name, "synthetic recovered answer") {
 					require.Contains(t, rec.Body.String(), "synthetic recovered answer")
 				}

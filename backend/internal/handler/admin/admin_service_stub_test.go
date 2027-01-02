@@ -44,7 +44,10 @@ type stubAdminService struct {
 	lastBulkUpdateAccountInput          *service.BulkUpdateAccountsInput
 	getAccountResult                    *service.Account
 	updateAccountCalls                  int
+	validateAccountExtraCalls           int
+	validateAccountExtraErr             error
 	updateAccountExtraCalls             int
+	updateAccountExtraErr               error
 	checkMixedErr                       error
 	lastMixedCheck                      struct {
 		accountID int64
@@ -605,9 +608,14 @@ func (s *stubAdminService) UpdateAccount(ctx context.Context, id int64, input *s
 	return &account, nil
 }
 
+func (s *stubAdminService) ValidateAccountExtraUpdate(ctx context.Context, id int64, updates map[string]any) error {
+	s.validateAccountExtraCalls++
+	return s.validateAccountExtraErr
+}
+
 func (s *stubAdminService) UpdateAccountExtra(ctx context.Context, id int64, updates map[string]any) error {
 	s.updateAccountExtraCalls++
-	return nil
+	return s.updateAccountExtraErr
 }
 
 func (s *stubAdminService) DeleteAccount(ctx context.Context, id int64) error {

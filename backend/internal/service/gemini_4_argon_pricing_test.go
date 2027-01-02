@@ -136,8 +136,10 @@ func TestFallbackPricingKeepsGemini3FlashFamily(t *testing.T) {
 	p36 := svc.getFallbackPricing("gemini-3.6-flash")
 	require.NotNil(t, p36)
 	require.InDelta(t, 1.5e-6, p36.InputPricePerToken, 1e-12)
+	require.InDelta(t, 2.7e-6, p36.InputPricePerTokenPriority, 1e-12)
 
 	p38 := svc.getFallbackPricing("gemini-3.8-flash-high")
 	require.NotNil(t, p38)
-	require.InDelta(t, 0.75e-6, p38.InputPricePerToken, 1e-12)
+	require.InDelta(t, 1.5e-6, p38.InputPricePerToken, 1e-12)
+	require.InDelta(t, 2.7e-6, p38.InputPricePerTokenPriority, 1e-12)
 }

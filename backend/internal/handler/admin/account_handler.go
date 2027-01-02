@@ -1996,6 +1996,12 @@ func (h *AccountHandler) ApplyOAuthCredentials(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	if len(req.Extra) > 0 {
+		if err := h.adminService.ValidateAccountExtraUpdate(ctx, accountID, req.Extra); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+	}
 
 	// Drop SSO/password residue; re-auth must leave only OAuth tokens on disk.
 	req.Credentials = service.SanitizeStoredCredentials(existing.Platform, req.Credentials)
@@ -2011,8 +2017,8 @@ func (h *AccountHandler) ApplyOAuthCredentials(c *gin.Context) {
 
 	// 增量合并 Extra（JSONB key 级 merge，绝不覆盖 base_rpm / window_cost_limit /
 	// max_sessions / quota_* / privacy_mode 等持久化键）。
-	// best-effort：失败仅记日志；下方 ClearAccountError 会从 DB 重新读取最新 account，
-	// 因此响应里的 extra 始终以 DB 为准——这里不需要手动维护内存快照。
+	// 校验类错误（400）直接透传给调用方；非校验类错误按 best-effort 记录日志，
+	// 下方 ClearAccountError 会从 DB 重新读取最新 account，响应里的 extra 始终以 DB 为准。
 	if len(req.Extra) > 0 {
 		if extraErr := h.adminService.UpdateAccountExtra(ctx, accountID, req.Extra); extraErr != nil {
 			extraKeys := make([]string, 0, len(req.Extra))
@@ -2024,6 +2030,10 @@ func (h *AccountHandler) ApplyOAuthCredentials(c *gin.Context) {
 				"extra_keys", extraKeys,
 				"err", extraErr,
 			)
+			if infraerrors.Code(extraErr) == http.StatusBadRequest {
+				response.ErrorFrom(c, extraErr)
+				return
+			}
 		}
 	}
 

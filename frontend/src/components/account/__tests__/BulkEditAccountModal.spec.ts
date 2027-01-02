@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import BulkEditAccountModal from '../BulkEditAccountModal.vue'
+import GroupSelector from '@/components/common/GroupSelector.vue'
 import ModelWhitelistSelector from '../ModelWhitelistSelector.vue'
 import { adminAPI } from '@/api/admin'
 import { syncUpstreamModels, update as updateAccount } from '@/api/admin/accounts'
@@ -1269,5 +1270,85 @@ describe('BulkEditAccountModal', () => {
     )
 
     wrapper.unmount()
+  })
+
+  it('passes selected account platforms to GroupSelector in selected and filtered modes', () => {
+    const selectedWrapper = mountModal({
+      selectedPlatforms: ['openai', 'anthropic']
+    })
+    expect(selectedWrapper.findComponent(GroupSelector).props('platforms')).toEqual([
+      'openai',
+      'anthropic'
+    ])
+    expect(selectedWrapper.text()).toContain('admin.accounts.bulkEdit.mixedPlatformGroupsHint')
+    selectedWrapper.unmount()
+
+    const filteredWrapper = mountModal({
+      accountIds: [],
+      selectedPlatforms: [],
+      target: {
+        mode: 'filtered',
+        filters: { platform: 'openai' },
+        previewCount: 5,
+        selectedPlatforms: ['openai'],
+        selectedTypes: ['oauth']
+      }
+    })
+    expect(filteredWrapper.findComponent(GroupSelector).props('platforms')).toEqual(['openai'])
+    filteredWrapper.unmount()
+  })
+
+  it('forwards Antigravity mixedScheduling eligibility to GroupSelector and defaults unknown filtered targets to allow', () => {
+    const enabledWrapper = mountModal({
+      selectedPlatforms: ['antigravity'],
+      selectedMixedScheduling: true,
+      target: {
+        mode: 'selected',
+        accountIds: [1, 2],
+        selectedPlatforms: ['antigravity'],
+        selectedTypes: ['oauth'],
+        mixedScheduling: true
+      }
+    })
+    expect(enabledWrapper.findComponent(GroupSelector).props('mixedScheduling')).toBe(true)
+    enabledWrapper.unmount()
+
+    const disabledWrapper = mountModal({
+      selectedPlatforms: ['antigravity'],
+      selectedMixedScheduling: false,
+      target: {
+        mode: 'selected',
+        accountIds: [1, 2],
+        selectedPlatforms: ['antigravity'],
+        selectedTypes: ['oauth'],
+        mixedScheduling: false
+      }
+    })
+    expect(disabledWrapper.findComponent(GroupSelector).props('mixedScheduling')).toBe(false)
+    disabledWrapper.unmount()
+
+    // Filtered mode with unknown mixedScheduling (beyond preview page) retains Anthropic/Gemini choices for backend validation.
+    const unknownFilteredWrapper = mountModal({
+      accountIds: [],
+      selectedPlatforms: [],
+      selectedMixedScheduling: false,
+      target: {
+        mode: 'filtered',
+        filters: { platform: 'antigravity' },
+        previewCount: 150,
+        selectedPlatforms: ['antigravity'],
+        selectedTypes: ['oauth'],
+        mixedScheduling: undefined
+      }
+    })
+    expect(unknownFilteredWrapper.findComponent(GroupSelector).props('mixedScheduling')).toBe(true)
+    unknownFilteredWrapper.unmount()
+
+    // Omitted metadata (no target and no selectedMixedScheduling prop) also defaults to true (never Vue Boolean-cast to false).
+    const omittedWrapper = mountModal({
+      selectedPlatforms: ['antigravity']
+    })
+    expect(omittedWrapper.findComponent(GroupSelector).props('mixedScheduling')).toBe(true)
+    omittedWrapper.unmount()
   })
 })
