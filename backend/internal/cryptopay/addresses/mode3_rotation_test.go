@@ -592,3 +592,37 @@ func TestRepoAdminListIncludesAddressKindAndForwarderHubSQL(t *testing.T) {
 	require.Contains(t, string(rawV2), `"forwarder_hub":"`+hubV2+`"`)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestRepoAdminListAndSummaryUseEquiJoinSQL(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	// Verify both AdminList and AdminSummary avoid OR join predicates so
+	// PostgreSQL can execute Hash Left Joins instead of O(N*M) nested loops.
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM deposit_addresses a`).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(1)))
+	mock.ExpectQuery(`(?s)GROUP BY 1, 2\s+\) d ON d\.family = a\.chain\s+AND d\.norm_addr = \(CASE WHEN a\.chain = 'solana' THEN a\.address ELSE lower\(a\.address\) END\).*GROUP BY 1, 2\s+\) s ON s\.family = a\.chain\s+AND s\.norm_addr = \(CASE WHEN a\.chain = 'solana' THEN a\.address ELSE lower\(a\.address\) END\)`).
+		WithArgs(50, 0).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "user_id", "chain", "address", "status",
+			"address_kind", "forwarder_hub",
+			"has_active_sibling", "credited_total", "swept_total", "deposit_count",
+		}).AddRow(1, 7, "evm", "0xabc", "active", AddressKindCreate2Forwarder, "", false, 10.0, 10.0, 1))
+
+	rows, total, err := NewRepo(db).AdminList(context.Background(), 0, "", 50, 0, "credited_total", "desc")
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	require.Len(t, rows, 1)
+
+	mock.ExpectQuery(`(?s)SELECT COUNT\(\*\).*GROUP BY 1, 2\s+\) d ON d\.family = a\.chain\s+AND d\.norm_addr = \(CASE WHEN a\.chain = 'solana' THEN a\.address ELSE lower\(a\.address\) END\).*GROUP BY 1, 2\s+\) s ON s\.family = a\.chain\s+AND s\.norm_addr = \(CASE WHEN a\.chain = 'solana' THEN a\.address ELSE lower\(a\.address\) END\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"count", "cnt", "credited", "swept"}).AddRow(int64(10), int64(5), 100.5, 90.25))
+
+	summary, err := NewRepo(db).AdminSummary(context.Background(), 0, "")
+	require.NoError(t, err)
+	require.Equal(t, int64(10), summary.AddressCount)
+	require.Equal(t, int64(5), summary.DepositCount)
+	require.InDelta(t, 100.5, summary.CreditedTotal, 1e-9)
+	require.InDelta(t, 90.25, summary.SweptTotal, 1e-9)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

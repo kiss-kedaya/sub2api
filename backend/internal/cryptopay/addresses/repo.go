@@ -792,7 +792,9 @@ func (r *Repo) AdminList(ctx context.Context, userID int64, family string, limit
 	}
 
 	// deposit_addresses.chain holds the FAMILY (evm/solana) while the ledger
-	// tables hold concrete chains, so the aggregation joins on address only.
+	// tables hold concrete chains. Project both sides to a single (family, norm_addr)
+	// equi-join key so PostgreSQL uses O(N+M) Hash Left Join instead of an O(N*M)
+	// nested-loop OR filter, and folds mixed-case EVM addresses cleanly.
 	query := `
 		SELECT a.id, a.user_id, a.chain, a.address, a.status,
 		       COALESCE(p.address_kind, 'hd_eoa'),
@@ -809,17 +811,21 @@ func (r *Repo) AdminList(ctx context.Context, userID int64, family string, limit
 		  LEFT JOIN crypto_address_pool p
 		    ON p.chain_family = a.chain AND p.derivation_index = a.derivation_index
 		  LEFT JOIN (
-		        SELECT to_address, SUM(amount) AS credited, COUNT(*) AS cnt
+		        SELECT CASE WHEN chain = 'solana' THEN 'solana' ELSE 'evm' END AS family,
+		               CASE WHEN chain = 'solana' THEN to_address ELSE lower(to_address) END AS norm_addr,
+		               SUM(amount) AS credited, COUNT(*) AS cnt
 		          FROM deposit_transactions WHERE status = 'credited'
-		         GROUP BY to_address
-		  ) d ON ((a.chain = 'evm' AND lower(d.to_address) = lower(a.address))
-		          OR (a.chain = 'solana' AND d.to_address = a.address))
+		         GROUP BY 1, 2
+		  ) d ON d.family = a.chain
+		     AND d.norm_addr = (CASE WHEN a.chain = 'solana' THEN a.address ELSE lower(a.address) END)
 		  LEFT JOIN (
-		        SELECT from_address, SUM(amount) AS swept
+		        SELECT CASE WHEN chain = 'solana' THEN 'solana' ELSE 'evm' END AS family,
+		               CASE WHEN chain = 'solana' THEN from_address ELSE lower(from_address) END AS norm_addr,
+		               SUM(amount) AS swept
 		          FROM sweep_records WHERE status = 'swept'
-		         GROUP BY from_address
-		  ) s ON ((a.chain = 'evm' AND lower(s.from_address) = lower(a.address))
-		          OR (a.chain = 'solana' AND s.from_address = a.address))` + where +
+		         GROUP BY 1, 2
+		  ) s ON s.family = a.chain
+		     AND s.norm_addr = (CASE WHEN a.chain = 'solana' THEN a.address ELSE lower(a.address) END)` + where +
 		orderByClause(sortBy, sortDir) +
 		fmt.Sprintf(" LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
 	args = append(args, limit, offset)
@@ -877,17 +883,21 @@ func (r *Repo) AdminSummary(ctx context.Context, userID int64, family string) (*
 		       COALESCE(SUM(COALESCE(s.swept, 0)), 0)
 		  FROM deposit_addresses a
 		  LEFT JOIN (
-		        SELECT to_address, SUM(amount) AS credited, COUNT(*) AS cnt
+		        SELECT CASE WHEN chain = 'solana' THEN 'solana' ELSE 'evm' END AS family,
+		               CASE WHEN chain = 'solana' THEN to_address ELSE lower(to_address) END AS norm_addr,
+		               SUM(amount) AS credited, COUNT(*) AS cnt
 		          FROM deposit_transactions WHERE status = 'credited'
-		         GROUP BY to_address
-		  ) d ON ((a.chain = 'evm' AND lower(d.to_address) = lower(a.address))
-		          OR (a.chain = 'solana' AND d.to_address = a.address))
+		         GROUP BY 1, 2
+		  ) d ON d.family = a.chain
+		     AND d.norm_addr = (CASE WHEN a.chain = 'solana' THEN a.address ELSE lower(a.address) END)
 		  LEFT JOIN (
-		        SELECT from_address, SUM(amount) AS swept
+		        SELECT CASE WHEN chain = 'solana' THEN 'solana' ELSE 'evm' END AS family,
+		               CASE WHEN chain = 'solana' THEN from_address ELSE lower(from_address) END AS norm_addr,
+		               SUM(amount) AS swept
 		          FROM sweep_records WHERE status = 'swept'
-		         GROUP BY from_address
-		  ) s ON ((a.chain = 'evm' AND lower(s.from_address) = lower(a.address))
-		          OR (a.chain = 'solana' AND s.from_address = a.address))`+where, args...).
+		         GROUP BY 1, 2
+		  ) s ON s.family = a.chain
+		     AND s.norm_addr = (CASE WHEN a.chain = 'solana' THEN a.address ELSE lower(a.address) END)`+where, args...).
 		Scan(&out.AddressCount, &out.DepositCount, &out.CreditedTotal, &out.SweptTotal)
 	if err != nil {
 		return nil, fmt.Errorf("address summary: %w", err)

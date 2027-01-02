@@ -3323,7 +3323,10 @@ async function copyAddress(address: string) {
   }, 1500)
 }
 
+let addressesRequestSeq = 0
+
 async function loadAddresses() {
+  const seq = ++addressesRequestSeq
   loadingAddresses.value = true
   try {
     const { items, total, summary } = await listAllAddresses({
@@ -3333,11 +3336,12 @@ async function loadAddresses() {
       sortBy: addressSortBy.value,
       sortDir: addressSortDir.value
     })
+    if (seq !== addressesRequestSeq) return
     addresses.value = items
     addressTotal.value = total
     addressSummary.value = summary
   } finally {
-    loadingAddresses.value = false
+    if (seq === addressesRequestSeq) loadingAddresses.value = false
   }
 }
 
@@ -4002,8 +4006,10 @@ watch(section, value => { if (routed && value !== 'overview' && value !== active
 
 onMounted(async () => {
   void loadConfig()
-  // The default tab is addresses, so load it without waiting for a click.
-  void loadAddresses()
+  // Only eager-load addresses when landing directly on the addresses view (or unrouted default).
+  if (!routed || section.value === 'addresses' || section.value === 'overview') {
+    void loadAddresses()
+  }
   // The lock badge lives in the config tab but reflects live state; the sweep
   // gate is what enables 执行归集 and names the blocking reason.
   await refreshSweepState()
