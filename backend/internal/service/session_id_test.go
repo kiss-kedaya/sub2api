@@ -181,6 +181,16 @@ func TestExtractAnthropicSessionHeaderID(t *testing.T) {
 			want:    "sid-4",
 		},
 		{
+			name:    "X-OpenCode-Session supported",
+			headers: map[string]string{openCodeNativeSessionHeader: "oc-5"},
+			want:    "oc-5",
+		},
+		{
+			name:    "session-id beats X-OpenCode-Session",
+			headers: map[string]string{"session-id": "sid-4", openCodeNativeSessionHeader: "oc-5"},
+			want:    "sid-4",
+		},
+		{
 			name:    "absent returns empty",
 			headers: map[string]string{},
 			want:    "",

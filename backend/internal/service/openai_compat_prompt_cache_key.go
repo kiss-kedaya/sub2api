@@ -112,47 +112,124 @@ func hashSensitiveBytesForLog(raw []byte) string {
 	return hex.EncodeToString(sum[:8])
 }
 
+func inspectAnthropicMessageContent(raw json.RawMessage, needText, needCacheControl bool) (text string, hasEphemeral bool) {
+	if len(raw) == 0 || (!needText && !needCacheControl) {
+		return "", false
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return "", false
+	}
+	if trimmed[0] == '"' {
+		if !needText {
+			return "", false
+		}
+		var plain string
+		if json.Unmarshal(trimmed, &plain) == nil {
+			return strings.TrimSpace(plain), false
+		}
+		return "", false
+	}
+	if trimmed[0] != '[' {
+		return "", false
+	}
+	if !needText && !bytes.Contains(trimmed, []byte("cache_control")) && !bytes.Contains(trimmed, []byte(`\u`)) {
+		return "", false
+	}
+	var blocks []apicompat.AnthropicContentBlock
+	if json.Unmarshal(trimmed, &blocks) != nil {
+		return "", false
+	}
+	var texts []string
+	for _, block := range blocks {
+		if needText && block.Type == "text" {
+			if t := strings.TrimSpace(block.Text); t != "" {
+				texts = append(texts, t)
+			}
+		}
+		if needCacheControl && !hasEphemeral &&
+			block.CacheControl != nil &&
+			strings.TrimSpace(block.CacheControl.Type) == "ephemeral" {
+			hasEphemeral = true
+		}
+	}
+	if needText {
+		text = strings.Join(texts, "\n")
+	}
+	return text, hasEphemeral
+}
+
 func deriveAnthropicCacheControlPromptCacheKey(req *apicompat.AnthropicRequest) string {
 	if req == nil {
 		return ""
 	}
 
 	var parts []string
-	var systemBlocks []apicompat.AnthropicContentBlock
-	if len(req.System) > 0 && json.Unmarshal(req.System, &systemBlocks) == nil {
-		for _, block := range systemBlocks {
-			if block.Type == "text" &&
-				block.CacheControl != nil &&
-				strings.TrimSpace(block.CacheControl.Type) == "ephemeral" &&
-				strings.TrimSpace(block.Text) != "" {
-				parts = append(parts, "system:"+strings.TrimSpace(block.Text))
+	var plainSystemTexts []string
+	if len(req.System) > 0 {
+		trimmedSys := bytes.TrimSpace(req.System)
+		if len(trimmedSys) > 0 && trimmedSys[0] == '"' {
+			var plainSys string
+			if json.Unmarshal(trimmedSys, &plainSys) == nil {
+				if t := strings.TrimSpace(plainSys); t != "" {
+					plainSystemTexts = append(plainSystemTexts, t)
+				}
+			}
+		} else {
+			var systemBlocks []apicompat.AnthropicContentBlock
+			if json.Unmarshal(trimmedSys, &systemBlocks) == nil {
+				for _, block := range systemBlocks {
+					if block.Type != "text" {
+						continue
+					}
+					t := strings.TrimSpace(block.Text)
+					if t == "" {
+						continue
+					}
+					plainSystemTexts = append(plainSystemTexts, t)
+					if block.CacheControl != nil && strings.TrimSpace(block.CacheControl.Type) == "ephemeral" {
+						parts = append(parts, "system:"+t)
+					}
+				}
 			}
 		}
 	}
 
+	// Anchor strictly at the first role=="user" message (stopping even if it has
+	// no text, e.g. image-only Turn 1, so Turn 2 cannot shift the anchor to a
+	// later user message and break previous_response_id continuation). Never mix
+	// volatile sliding assistant/trailing cache_control blocks into the hash.
 	firstUserAnchor := ""
+	seenFirstUser := false
+	hasMessageCacheControl := false
 	for _, msg := range req.Messages {
-		var blocks []apicompat.AnthropicContentBlock
-		if len(msg.Content) == 0 || json.Unmarshal(msg.Content, &blocks) != nil {
-			continue
-		}
 		role := strings.TrimSpace(msg.Role)
-		for _, block := range blocks {
-			if block.Type != "text" ||
-				block.CacheControl == nil ||
-				strings.TrimSpace(block.CacheControl.Type) != "ephemeral" ||
-				strings.TrimSpace(block.Text) == "" {
-				continue
-			}
-			switch role {
-			case "user":
-				if firstUserAnchor == "" {
-					firstUserAnchor = strings.TrimSpace(block.Text)
-				}
-			case "assistant":
-				parts = append(parts, "assistant:"+strings.TrimSpace(block.Text))
-			}
+		needText := !seenFirstUser && role == "user"
+		needCC := !hasMessageCacheControl
+		if needText {
+			seenFirstUser = true
 		}
+		text, hasCC := inspectAnthropicMessageContent(msg.Content, needText, needCC)
+		if needText {
+			firstUserAnchor = text
+		}
+		if hasCC {
+			hasMessageCacheControl = true
+		}
+		if seenFirstUser && hasMessageCacheControl {
+			break
+		}
+	}
+	if len(parts) == 0 && !hasMessageCacheControl {
+		return ""
+	}
+	// When messages carry cache_control and we have a distinguishing user text
+	// anchor (never system-only, which would collapse distinct image-only
+	// conversations onto one previous_response_id), mix plain system text so
+	// distinct prompts sharing a generic first user message (e.g. "hi") do not
+	// collide.
+	if len(parts) == 0 && firstUserAnchor != "" && len(plainSystemTexts) > 0 {
+		parts = append(parts, "system_plain:"+strings.Join(plainSystemTexts, "\n"))
 	}
 	if firstUserAnchor != "" {
 		parts = append(parts, "user_anchor:"+firstUserAnchor)

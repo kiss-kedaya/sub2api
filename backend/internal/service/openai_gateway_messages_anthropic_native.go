@@ -298,6 +298,7 @@ func (s *OpenAIGatewayService) buildNativeAnthropicUpstreamRequest(
 		copyAnthropicSigSelfHeader(req.Header, c.Request.Header)
 		copyEndUserIDHeader(req.Header, c.Request.Header)
 	}
+	applyAnthropicSub2APIOutboundSessionHeaders(c, nil, account, body, req.Header)
 
 	// 账号级请求头覆写（最终生效，覆盖上面所有来源的同名头）
 	account.ApplyHeaderOverrides(req.Context(), req.Header)

@@ -5,6 +5,7 @@ package service
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -19,21 +20,21 @@ func TestGenerateSessionHash_StreamingCacheableParity(t *testing.T) {
 		body string
 	}{
 		{
-			name: "messages_ephemeral_wins_over_system_with_escapes_and_surrogates",
+			name: "system_ephemeral_ignores_sliding_messages_with_escapes_and_surrogates",
 			body: `{
 				"model":"claude-sonnet-4",
-				"system":[{"type":"text","text":"sys block 1\nline2","cache_control":{"type":"ephemeral"}}],
+				"system":[{"type":"text","text":"sys block 1\n\"quoted\"\t\\path\/\u4e2d\u6587\uD83D\uDE00","cache_control":{"type":"ephemeral"}}],
 				"messages":[
 					{"role":"user","content":[{"type":"text","text":"ignored first"}]},
 					{"role":"user","content":[
-						{"type":"text","text":"hello \"world\"\n\t\\path\/\u4e2d\u6587\uD83D\uDE00","cache_control":{"type":"ephemeral"}},
+						{"type":"text","text":"sliding turn breakpoint","cache_control":{"type":"ephemeral"}},
 						{"type":"text","text":" second part"}
 					]}
 				]
 			}`,
 		},
 		{
-			name: "ephemeral_message_without_text_falls_back_to_system",
+			name: "multi_block_system_ephemeral_ignores_non_cacheable_blocks",
 			body: `{
 				"model":"claude-sonnet-4",
 				"system":[
@@ -66,8 +67,17 @@ func TestGenerateSessionHash_StreamingCacheableParity(t *testing.T) {
 			require.NotEmpty(t, wantContent)
 			wantHash := svc.hashContent(wantContent)
 
-			gotHash := svc.GenerateSessionHash(parsed)
-			require.Equal(t, wantHash, gotHash)
+			var streamHasher xxhashCountingWriter
+			streamHasher.h.Reset()
+			writeCacheableTextFromSystemRaw(&streamHasher, parsed.SystemRaw())
+			require.Positive(t, streamHasher.n)
+			require.Equal(t, wantHash, strconv.FormatUint(streamHasher.h.Sum64(), 36))
+
+			// On system-only payloads, GenerateSessionHash matches the pure system cacheable hash.
+			sysOnlyBody := `{"model":"claude-sonnet-4","system":` + string(parsed.SystemRaw()) + `}`
+			sysOnlyParsed, err := ParseGatewayRequest(NewRequestBodyRef([]byte(sysOnlyBody)), PlatformAnthropic)
+			require.NoError(t, err)
+			require.Equal(t, wantHash, svc.GenerateSessionHash(sysOnlyParsed))
 		})
 	}
 }

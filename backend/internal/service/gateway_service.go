@@ -1173,15 +1173,20 @@ func (s *GatewayService) GenerateSessionHash(parsed *ParsedRequest) string {
 		}
 	}
 
-	// 2. 提取带 cache_control: {type: "ephemeral"} 的内容（优先 messages，再 system），
-	// 直接流式喂入 xxhash.Digest，避免对大 system/messages 拼接临时字符串。
+	// 2. 提取带 cache_control: {type: "ephemeral"} 的 system 块，直接流式喂入
+	// xxhash.Digest。不提取 messages[] 中的 cache_control 断点，因为 @ai-sdk/anthropic
+	// 等客户端采用尾部滑动断点（每轮将 cache_control 移到 messages[N-2]/[N-1]），
+	// 对滑动断点求哈希会导致每轮生成新 hash。同时混入首条稳定前缀消息（若存在），
+	// 防止共享同一 pinned system 提示词的不同会话坍缩到同一个全局粘性 key 上
+	// 造成单号热点与溢出互踩。
 	var cacheHasher xxhashCountingWriter
 	cacheHasher.h.Reset()
-	writeCacheableTextFromMessagesRaw(&cacheHasher, parsed.MessagesRaw())
-	if cacheHasher.n == 0 {
-		writeCacheableTextFromSystemRaw(&cacheHasher, parsed.SystemRaw())
-	}
+	writeCacheableTextFromSystemRaw(&cacheHasher, parsed.SystemRaw())
 	if cacheHasher.n > 0 {
+		if len(parsed.MessagesRaw()) > 0 {
+			cacheHasher.writeString("|")
+			writeMessageTextsFromRaw(&cacheHasher, parsed.MessagesRaw())
+		}
 		hash := strconv.FormatUint(cacheHasher.h.Sum64(), 36)
 		slog.Debug("sticky.hash_source",
 			"source", "cacheable_content",
@@ -1411,10 +1416,6 @@ func (s *GatewayService) SaveAnthropicSession(_ context.Context, groupID int64, 
 func (s *GatewayService) extractCacheableContent(parsed *ParsedRequest) string {
 	if parsed == nil {
 		return ""
-	}
-
-	if messageText := extractCacheableTextFromMessagesRaw(parsed.MessagesRaw()); messageText != "" {
-		return messageText
 	}
 	return extractCacheableTextFromSystemRaw(parsed.SystemRaw())
 }
@@ -1812,63 +1813,6 @@ func jsonObjectHasEphemeralCacheControl(obj string) (ephemeral bool, ok bool) {
 	return t == "ephemeral", true
 }
 
-func writeTextFromContentJSONFast(w *xxhashCountingWriter, contentRaw string) bool {
-	if len(contentRaw) == 0 {
-		return true
-	}
-	switch contentRaw[0] {
-	case '"':
-		writeJSONStringTokenToHasher(w, contentRaw)
-		return true
-	case '[':
-		fallback := false
-		ok := jsonForEachElement(contentRaw, func(part string) bool {
-			if len(part) == 0 || part[0] != '{' {
-				return true
-			}
-			var typRaw, textRaw string
-			var seenTyp, seenText, dup bool
-			if !jsonForEachMember(part, func(k, v string) bool {
-				switch k {
-				case "type":
-					if seenTyp {
-						dup = true
-						return false
-					}
-					seenTyp = true
-					typRaw = v
-				case "text":
-					if seenText {
-						dup = true
-						return false
-					}
-					seenText = true
-					textRaw = v
-				}
-				return true
-			}) || dup {
-				fallback = true
-				return false
-			}
-			if !seenTyp || !seenText {
-				return true
-			}
-			t, plain := jsonPlainString(typRaw)
-			if !plain {
-				fallback = true
-				return false
-			}
-			if t == "text" {
-				writeJSONStringTokenToHasher(w, textRaw)
-			}
-			return true
-		})
-		return ok && !fallback
-	default:
-		return true
-	}
-}
-
 func writeCacheableTextFromSystemRaw(w *xxhashCountingWriter, raw []byte) {
 	if w == nil || len(raw) == 0 || (!bytes.Contains(raw, []byte("cache_control")) && !bytes.Contains(raw, []byte(`\u`))) {
 		return
@@ -1937,107 +1881,6 @@ func writeCacheableTextFromSystemRaw(w *xxhashCountingWriter, raw []byte) {
 	})
 }
 
-func writeCacheableTextFromMessagesRaw(w *xxhashCountingWriter, raw []byte) {
-	if w == nil || len(raw) == 0 || (!bytes.Contains(raw, []byte("cache_control")) && !bytes.Contains(raw, []byte(`\u`))) {
-		return
-	}
-	view := raw
-	if len(view) >= 3 && view[0] == 0xef && view[1] == 0xbb && view[2] == 0xbf {
-		view = view[3:]
-	}
-	s := strings.TrimSpace(jsonView(view))
-	if len(s) == 0 || s[0] != '[' {
-		return
-	}
-	fallback := false
-	stopped := false
-	walkOK := jsonForEachElement(s, func(msg string) bool {
-		if len(msg) == 0 || msg[0] != '{' || !jsonMayContainText(msg, "cache_control") {
-			return true
-		}
-		var contentRaw string
-		var seenContent, dup bool
-		if !jsonForEachMember(msg, func(k, v string) bool {
-			if k == "content" {
-				if seenContent {
-					dup = true
-					return false
-				}
-				seenContent = true
-				contentRaw = v
-			}
-			return true
-		}) || dup {
-			fallback = true
-			return false
-		}
-		if !seenContent || len(contentRaw) == 0 || contentRaw[0] != '[' {
-			return true
-		}
-		found := false
-		elemOK := jsonForEachElement(contentRaw, func(part string) bool {
-			if len(part) == 0 || part[0] != '{' || !jsonMayContainText(part, "cache_control") {
-				return true
-			}
-			eph, ok := jsonObjectHasEphemeralCacheControl(part)
-			if !ok {
-				fallback = true
-				return false
-			}
-			if eph {
-				found = true
-				return false
-			}
-			return true
-		})
-		if !elemOK || fallback {
-			fallback = true
-			return false
-		}
-		if found {
-			if !writeTextFromContentJSONFast(w, contentRaw) {
-				fallback = true
-				return false
-			}
-			stopped = true
-			return false
-		}
-		return true
-	})
-	if walkOK && !fallback {
-		_ = stopped
-		return
-	}
-	w.h.Reset()
-	w.n = 0
-	messages := parseRawJSONView(raw)
-	if !messages.IsArray() {
-		return
-	}
-	messages.ForEach(func(_, msg gjson.Result) bool {
-		if !jsonMayContainText(msg.Raw, "cache_control") {
-			return true
-		}
-		content := msg.Get("content")
-		if !content.IsArray() {
-			return true
-		}
-		found := false
-		content.ForEach(func(_, part gjson.Result) bool {
-			if jsonMayContainText(part.Raw, "cache_control") && part.Get("cache_control.type").String() == "ephemeral" {
-				found = true
-				return false
-			}
-			return true
-		})
-		if found {
-			writeTextFromContentRaw(w, content)
-			return false
-		}
-		return true
-	})
-}
-
 func extractCacheableTextFromSystemRaw(raw []byte) string {
 	if len(raw) == 0 || (!bytes.Contains(raw, []byte("cache_control")) && !bytes.Contains(raw, []byte(`\u`))) {
 		return ""
@@ -2056,40 +1899,6 @@ func extractCacheableTextFromSystemRaw(raw []byte) string {
 		return true
 	})
 	return builder.String()
-}
-
-func extractCacheableTextFromMessagesRaw(raw []byte) string {
-	if len(raw) == 0 || (!bytes.Contains(raw, []byte("cache_control")) && !bytes.Contains(raw, []byte(`\u`))) {
-		return ""
-	}
-	messages := parseRawJSONView(raw)
-	if !messages.IsArray() {
-		return ""
-	}
-	var text string
-	messages.ForEach(func(_, msg gjson.Result) bool {
-		if !jsonMayContainText(msg.Raw, "cache_control") {
-			return true
-		}
-		content := msg.Get("content")
-		if !content.IsArray() {
-			return true
-		}
-		found := false
-		content.ForEach(func(_, part gjson.Result) bool {
-			if jsonMayContainText(part.Raw, "cache_control") && part.Get("cache_control.type").String() == "ephemeral" {
-				found = true
-				return false
-			}
-			return true
-		})
-		if found {
-			text = extractTextFromContentRaw(content)
-			return false
-		}
-		return true
-	})
-	return text
 }
 
 func (s *GatewayService) hashContent(content string) string {
