@@ -47,11 +47,21 @@ func TestMergeGeminiFrameWithoutParts_NilAndGuards(t *testing.T) {
 		},
 	}
 	mergeGeminiFrameWithoutParts(answer, frame)
-	cand := answer["candidates"].([]any)[0].(map[string]any)
+	candidates, ok := answer["candidates"].([]any)
+	require.True(t, ok)
+	require.Len(t, candidates, 1)
+	cand, ok := candidates[0].(map[string]any)
+	require.True(t, ok)
 	require.Equal(t, "SAFETY", cand["finishReason"])
 	require.Equal(t, "blocked", cand["finishMessage"])
-	require.Equal(t, []any{"go"}, cand["groundingMetadata"].(map[string]any)["webSearchQueries"])
-	require.Len(t, cand["content"].(map[string]any)["parts"].([]any), 1)
+	grounding, ok := cand["groundingMetadata"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, []any{"go"}, grounding["webSearchQueries"])
+	content, ok := cand["content"].(map[string]any)
+	require.True(t, ok)
+	parts, ok := content["parts"].([]any)
+	require.True(t, ok)
+	require.Len(t, parts, 1)
 }
 
 func TestCollectGeminiSSEObserved_PreservesFinalFrameWithoutParts(t *testing.T) {

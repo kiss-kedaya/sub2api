@@ -1931,9 +1931,7 @@ func (s *OpenAIGatewayService) updateGrokUsageSnapshotWithRateLimit(ctx context.
 	accountID := account.ID
 	now := time.Now()
 	resetAt, hasActiveLimit := grokRateLimitResetAtForAccount(account, snapshot, now)
-	if hasActiveLimit {
-		normalizeGrokExhaustedWindowResets(snapshot, resetAt, now)
-	}
+	normalizeGrokSnapshotWindowResets(snapshot, resetAt, hasActiveLimit, now)
 	recovery := isSuccessfulGrokRateLimitRecovery(account, snapshot)
 	critical := snapshot.StatusCode == http.StatusTooManyRequests || hasActiveLimit || recovery
 	if s.codexSnapshotThrottle != nil {
@@ -2004,6 +2002,39 @@ func parseGrokQuotaSnapshot(headers http.Header, statusCode int, now time.Time) 
 		}
 	}
 	return snapshot
+}
+
+func normalizeGrokSnapshotWindowResets(snapshot *xai.QuotaSnapshot, resetAt time.Time, limited bool, now time.Time) {
+	if snapshot == nil {
+		return
+	}
+	if limited {
+		normalizeGrokExhaustedWindowResets(snapshot, resetAt, now)
+		return
+	}
+	if snapshot.RetryAfterSeconds == nil || *snapshot.RetryAfterSeconds <= 0 {
+		return
+	}
+	observedAt, err := time.Parse(time.RFC3339, strings.TrimSpace(snapshot.UpdatedAt))
+	if err != nil {
+		return
+	}
+	retryBoundary := observedAt.Add(time.Duration(*snapshot.RetryAfterSeconds) * time.Second)
+	if now.Before(retryBoundary) {
+		return
+	}
+	retryAt := retryBoundary.UTC().Format(time.RFC3339)
+	for _, window := range []*xai.QuotaWindow{snapshot.Requests, snapshot.Tokens} {
+		if window == nil || window.Remaining == nil || *window.Remaining > 0 {
+			continue
+		}
+		if window.ResetUnix != nil || strings.TrimSpace(window.ResetAt) != "" {
+			continue
+		}
+		resetUnix := retryBoundary.Unix()
+		window.ResetUnix = &resetUnix
+		window.ResetAt = retryAt
+	}
 }
 
 func normalizeGrokExhaustedWindowResets(snapshot *xai.QuotaSnapshot, resetAt, now time.Time) {
