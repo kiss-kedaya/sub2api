@@ -41,6 +41,11 @@
         <div class="h-64 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
         <div class="h-48 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
       </div>
+      <div
+        v-else-if="loading && !stats && !statsError"
+        class="min-h-[28rem]"
+        aria-hidden="true"
+      />
       <UAlert
         v-if="statsError"
         role="alert"
@@ -60,12 +65,12 @@
         </div>
         <div
           v-if="showSubsiteBonusCard"
-          class="flex flex-col gap-3.5 rounded-xl border border-success/25 bg-success/[0.06] px-4 py-3.5 transition-colors hover:border-success/40 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between dark:bg-success/[0.1]"
+          class="flex flex-col gap-3 rounded-lg bg-default px-4 py-3 ring ring-default sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
           data-testid="dashboard-subsite-bonus-card"
         >
           <div class="flex min-w-0 items-start gap-3">
-            <div class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-success/15 text-success ring-1 ring-inset ring-success/25">
-              <UIcon name="i-kubai-gift" class="size-4.5" aria-hidden="true" />
+            <div class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-elevated text-toned">
+              <UIcon name="i-kubai-gift" class="size-4" aria-hidden="true" />
             </div>
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
@@ -79,7 +84,7 @@
                   :content="t('dashboard.bonusWallet.isolationHint')"
                   :aria-label="t('dashboard.bonusWallet.title')"
                 />
-                <UBadge color="success" variant="subtle" size="sm" class="font-semibold tracking-tight tabular-nums" data-testid="dashboard-subsite-bonus-balance">
+                <UBadge color="success" variant="subtle" size="sm" class="rounded-sm font-semibold tracking-tight tabular-nums" data-testid="dashboard-subsite-bonus-balance">
                   ${{ effectiveSubsiteBonusBalance.toFixed(2) }}
                 </UBadge>
               </div>
@@ -138,8 +143,8 @@
           data-test="dashboard-teams-banner"
         >
           <div class="flex min-w-0 items-center gap-3">
-            <div class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-              <UIcon name="i-kubai-users-round" class="size-4.5" aria-hidden="true" />
+            <div class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-elevated text-toned">
+              <UIcon name="i-kubai-users-round" class="size-4" aria-hidden="true" />
             </div>
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
@@ -150,7 +155,7 @@
                       : t('teams.adapters.dashboardTeamSummary', { count: myTeamsCount, name: activeTeamName }, myTeamsCount)
                   }}
                 </p>
-                <UBadge v-if="pendingInvitesCount > 0" color="warning" variant="subtle" size="xs" class="tabular-nums">
+                <UBadge v-if="pendingInvitesCount > 0" color="warning" variant="subtle" size="xs" class="rounded-sm tabular-nums">
                   {{ pendingInvitesCount }}
                 </UBadge>
               </div>
@@ -161,7 +166,7 @@
               v-if="activeTeamId"
               :to="`/teams/${activeTeamId}`"
               size="sm"
-              color="primary"
+              :color="pendingInvitesCount > 0 ? 'primary' : 'neutral'"
               variant="soft"
               icon="i-kubai-arrow-right"
               class="max-sm:min-h-11"
@@ -259,31 +264,31 @@
           <table class="min-w-full divide-y divide-default text-sm">
             <thead class="bg-elevated/50 text-left text-xs font-medium text-muted">
               <tr>
-                <th class="px-3 py-2">{{ t('dashboard.bonusWallet.columns.time') }}</th>
-                <th class="px-3 py-2">{{ t('dashboard.bonusWallet.columns.action') }}</th>
-                <th class="px-3 py-2 text-right">{{ t('dashboard.bonusWallet.columns.amount') }}</th>
-                <th class="px-3 py-2 text-right">{{ t('dashboard.bonusWallet.columns.balanceAfter') }}</th>
-                <th class="px-3 py-2">{{ t('dashboard.bonusWallet.columns.remark') }}</th>
+                <th class="px-3 py-2.5">{{ t('dashboard.bonusWallet.columns.time') }}</th>
+                <th class="px-3 py-2.5">{{ t('dashboard.bonusWallet.columns.action') }}</th>
+                <th class="px-3 py-2.5 text-right">{{ t('dashboard.bonusWallet.columns.amount') }}</th>
+                <th class="px-3 py-2.5 text-right">{{ t('dashboard.bonusWallet.columns.balanceAfter') }}</th>
+                <th class="px-3 py-2.5">{{ t('dashboard.bonusWallet.columns.remark') }}</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-default">
               <tr v-for="entry in bonusLedgerItems" :key="entry.id">
-                <td class="whitespace-nowrap px-3 py-2 text-xs text-muted">{{ formatDateTime(entry.created_at) }}</td>
-                <td class="whitespace-nowrap px-3 py-2">
-                  <UBadge :color="entry.amount >= 0 ? 'success' : 'neutral'" variant="subtle" size="xs">
+                <td class="whitespace-nowrap px-3 py-2.5 text-xs tabular-nums text-muted">{{ formatDateTime(entry.created_at) }}</td>
+                <td class="whitespace-nowrap px-3 py-2.5">
+                  <UBadge :color="entry.amount >= 0 ? 'success' : 'neutral'" variant="subtle" size="xs" class="rounded-sm">
                     {{ formatBonusAction(entry.action) }}
                   </UBadge>
                 </td>
                 <td
-                  class="whitespace-nowrap px-3 py-2 text-right font-medium tabular-nums"
+                  class="whitespace-nowrap px-3 py-2.5 text-right font-medium tabular-nums"
                   :class="entry.amount >= 0 ? 'text-success' : 'text-highlighted'"
                 >
                   {{ entry.amount >= 0 ? '+' : '' }}${{ Number(entry.amount).toFixed(4) }}
                 </td>
-                <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums text-muted">
+                <td class="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-muted">
                   ${{ Number(entry.balance_after).toFixed(4) }}
                 </td>
-                <td class="max-w-xs truncate px-3 py-2 text-xs text-muted" :title="entry.remark || undefined">{{ entry.remark || '-' }}</td>
+                <td class="max-w-xs truncate px-3 py-2.5 text-xs text-muted" :title="entry.remark || undefined">{{ entry.remark || '-' }}</td>
               </tr>
             </tbody>
           </table>

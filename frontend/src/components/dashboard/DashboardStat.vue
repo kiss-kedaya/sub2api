@@ -2,7 +2,7 @@
   <UPageCard :icon="icon" :title="title" variant="subtle" :ui="cardUi">
     <template v-if="$slots.title" #title><slot name="title" /></template>
     <div class="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
-      <span class="dashboard-stat-value text-xl font-semibold tracking-[-0.02em] leading-tight tabular-nums text-highlighted sm:text-2xl">
+      <span class="dashboard-stat-value text-xl font-semibold tracking-[-0.025em] leading-[1.15] tabular-nums text-highlighted sm:text-[28px]">
         <slot name="value">{{ value }}</slot>
       </span>
       <slot name="badge" />
@@ -30,15 +30,15 @@ const props = withDefaults(defineProps<{
 
 const TONE_LEADING: Record<'success' | 'warning' | 'error', { leading: string; leadingIcon: string }> = {
   success: {
-    leading: 'mb-1 inline-flex items-center justify-center rounded-lg bg-success/10 p-2 text-success ring-1 ring-inset ring-success/25',
+    leading: 'mb-1 inline-flex items-center justify-center rounded-md bg-success/10 p-1.5 text-success',
     leadingIcon: 'size-4 text-success',
   },
   warning: {
-    leading: 'mb-1 inline-flex items-center justify-center rounded-lg bg-warning/10 p-2 text-warning ring-1 ring-inset ring-warning/25',
+    leading: 'mb-1 inline-flex items-center justify-center rounded-md bg-warning/10 p-1.5 text-warning',
     leadingIcon: 'size-4 text-warning',
   },
   error: {
-    leading: 'mb-1 inline-flex items-center justify-center rounded-lg bg-error/10 p-2 text-error ring-1 ring-inset ring-error/25',
+    leading: 'mb-1 inline-flex items-center justify-center rounded-md bg-error/10 p-1.5 text-error',
     leadingIcon: 'size-4 text-error',
   },
 }

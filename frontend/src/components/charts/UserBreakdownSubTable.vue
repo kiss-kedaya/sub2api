@@ -27,6 +27,7 @@ import { computed, h } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { TableColumn } from '@nuxt/ui'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
+import { formatChartCost, formatChartTokens } from './chartTheme'
 import type { UserBreakdownItem } from '@/types'
 
 const { t } = useI18n()
@@ -52,26 +53,11 @@ const columns = computed<TableColumn<UserBreakdownItem>[]>(() => [
     cell: ({ row }) => h('span', { class: 'block max-w-[120px] truncate text-default', title: row.original.email }, row.original.email || `User #${row.original.user_id}`)
   },
   { id: 'requests', cell: ({ row }) => numberCell(row.original.requests.toLocaleString()) },
-  { id: 'tokens', cell: ({ row }) => numberCell(formatTokens(row.original.total_tokens)) },
-  { id: 'actual', cell: ({ row }) => numberCell(`$${formatCost(row.original.actual_cost)}`, 'text-success') },
+  { id: 'tokens', cell: ({ row }) => numberCell(formatChartTokens(row.original.total_tokens)) },
+  { id: 'actual', cell: ({ row }) => numberCell(`$${formatChartCost(row.original.actual_cost)}`, 'font-medium text-highlighted') },
   ...(showAccountCost.value
-    ? [{ id: 'account', cell: ({ row }: { row: { original: UserBreakdownItem } }) => numberCell(`$${formatCost(row.original.account_cost)}`, 'text-warning') }]
+    ? [{ id: 'account', cell: ({ row }: { row: { original: UserBreakdownItem } }) => numberCell(`$${formatChartCost(row.original.account_cost)}`, 'text-default') }]
     : []),
-  { id: 'standard', cell: ({ row }) => numberCell(`$${formatCost(row.original.cost)}`, 'text-dimmed') }
+  { id: 'standard', cell: ({ row }) => numberCell(`$${formatChartCost(row.original.cost)}`, 'text-muted') }
 ])
-
-const formatTokens = (value: number): string => {
-  if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(2)}B`
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`
-  if (value >= 1_000) return `${(value / 1_000).toFixed(2)}K`
-  return value.toLocaleString()
-}
-
-const formatCost = (value: number | undefined | null): string => {
-  if (value == null) return '0.0000'
-  if (value >= 1000) return (value / 1000).toFixed(2) + 'K'
-  if (value >= 1) return value.toFixed(2)
-  if (value >= 0.01) return value.toFixed(3)
-  return value.toFixed(4)
-}
 </script>

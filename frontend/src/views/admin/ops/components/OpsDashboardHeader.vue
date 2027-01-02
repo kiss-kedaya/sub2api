@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Select from '@/components/common/Select.vue'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
@@ -50,25 +50,6 @@ const emit = defineEmits<Emits>()
 
 const { t } = useI18n()
 const adminSettingsStore = useAdminSettingsStore()
-
-const prefersReducedMotion = ref(false)
-let reducedMotionQuery: MediaQueryList | null = null
-function updateReducedMotion() {
-  prefersReducedMotion.value = !!reducedMotionQuery?.matches
-}
-
-onMounted(() => {
-  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-    reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
-    updateReducedMotion()
-    reducedMotionQuery.addEventListener?.('change', updateReducedMotion)
-  }
-})
-
-onBeforeUnmount(() => {
-  reducedMotionQuery?.removeEventListener?.('change', updateReducedMotion)
-  reducedMotionQuery = null
-})
 
 const realtimeWindow = ref<RealtimeWindow>('1min')
 
@@ -883,20 +864,18 @@ function handleToolbarRefresh() {
 </script>
 
 <template>
-  <div :class="['flex flex-col gap-4 rounded-xl bg-default ring-1 ring-default shadow-(--app-shadow-card)', props.fullscreen ? 'p-8' : 'p-6']">
+  <div :class="['flex flex-col gap-4 rounded-xl bg-default ring-1 ring-default', props.fullscreen ? 'p-6 sm:p-8' : 'p-4 sm:p-6']">
     <!-- Top Toolbar -->
     <div class="flex flex-wrap items-center justify-between gap-4 border-b border-muted pb-4">
       <div>
-        <h1 class="flex items-center gap-2 text-xl font-semibold tracking-tight text-highlighted">
-          <UIcon name="i-kubai-chart-bar-increasing" class="size-6 shrink-0 text-primary" aria-hidden="true" />
+        <h1 class="flex items-center gap-2 text-lg font-semibold tracking-tight text-highlighted">
+          <UIcon name="i-kubai-chart-bar-increasing" class="size-5 shrink-0 text-primary" aria-hidden="true" />
           {{ t('admin.ops.title') }}
         </h1>
 
         <div v-if="!props.fullscreen" class="mt-1 flex flex-wrap items-center gap-3 text-xs text-muted">
           <span class="flex items-center gap-1.5" :title="props.loading ? t('admin.ops.loadingText') : t('admin.ops.ready')">
-            <span class="relative flex h-2 w-2">
-              <span class="relative inline-flex h-2 w-2 rounded-full" :class="props.loading ? 'bg-dimmed' : 'bg-success'"></span>
-            </span>
+            <span class="inline-flex size-2 shrink-0 rounded-full" :class="props.loading ? 'bg-(--ui-text-dimmed)' : 'bg-success'"></span>
             {{ props.loading ? t('admin.ops.loadingText') : t('admin.ops.ready') }}
           </span>
 
@@ -948,7 +927,7 @@ function handleToolbarRefresh() {
           v-if="!props.fullscreen"
           type="button"
           color="neutral"
-          variant="soft"
+          variant="ghost"
           size="sm"
           square
           icon="i-kubai-rotate-cw"
@@ -970,7 +949,7 @@ function handleToolbarRefresh() {
           variant="soft"
           size="sm"
           icon="i-kubai-bell"
-          class="h-11 rounded-xl px-3 text-xs font-bold ring-1 ring-inset ring-primary/20 sm:h-9 [@media(pointer:coarse)]:h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          class="h-11 rounded-xl px-3 text-xs font-medium ring-1 ring-inset ring-primary/25 sm:h-9 [@media(pointer:coarse)]:h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
           :aria-label="t('admin.ops.alertRules.title')"
           :title="t('admin.ops.alertRules.title')"
           @click="emit('openAlertRules')"
@@ -983,10 +962,10 @@ function handleToolbarRefresh() {
           v-if="!props.fullscreen"
           type="button"
           color="neutral"
-          variant="soft"
+          variant="ghost"
           size="sm"
           icon="i-kubai-settings"
-          class="h-11 rounded-xl px-3 text-xs font-bold sm:h-9 [@media(pointer:coarse)]:h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          class="h-11 rounded-xl px-3 text-xs font-medium sm:h-9 [@media(pointer:coarse)]:h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
           :aria-label="t('admin.ops.settings.title')"
           :title="t('admin.ops.settings.title')"
           @click="emit('openSettings')"
@@ -999,7 +978,7 @@ function handleToolbarRefresh() {
           v-if="!props.fullscreen"
           type="button"
           color="neutral"
-          variant="soft"
+          variant="ghost"
           size="sm"
           square
           icon="i-kubai-maximize"
@@ -1011,9 +990,9 @@ function handleToolbarRefresh() {
       </div>
     </div>
 
-    <div v-if="overview" class="grid grid-cols-1 gap-6 lg:grid-cols-12">
+    <div v-if="overview" class="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-12">
       <!-- Left: Health + Realtime -->
-      <div :class="['rounded-xl bg-muted lg:col-span-5', props.fullscreen ? 'p-6' : 'p-4']">
+      <div :class="['rounded-xl bg-muted/45 ring-1 ring-default dark:bg-muted/50 lg:col-span-5', props.fullscreen ? 'p-6' : 'p-4']">
         <div class="grid h-full grid-cols-1 gap-6 md:grid-cols-[200px_1fr] md:items-center">
           <!-- 1) Health Score -->
           <div class="flex flex-col items-center justify-center md:border-r md:border-default md:pr-6">
@@ -1054,14 +1033,14 @@ function handleToolbarRefresh() {
                   </svg>
 
                   <div class="absolute flex flex-col items-center">
-                    <span :class="[props.fullscreen ? 'text-5xl' : 'text-3xl', 'font-black tabular-nums', healthScoreClass]">
+                    <span :class="[props.fullscreen ? 'text-4xl' : 'text-[28px]', 'font-semibold leading-none tracking-[-0.02em] tabular-nums', healthScoreClass]">
                       {{ isSystemIdle ? t('admin.ops.idleStatus') : (overview.health_score ?? '--') }}
                     </span>
-                    <span :class="[props.fullscreen ? 'text-xs' : 'text-[10px]', 'font-bold uppercase tracking-wider text-dimmed']">{{ t('admin.ops.health') }}</span>
+                    <span :class="[props.fullscreen ? 'text-xs' : 'text-[11px]', 'mt-1 font-medium uppercase tracking-[0.04em] text-muted']">{{ t('admin.ops.health') }}</span>
                   </div>
                 </div>
 
-                <div v-if="!props.fullscreen" class="mt-2 text-xs font-bold" :class="healthScoreClass">
+                <div v-if="!props.fullscreen" class="mt-2 text-xs font-medium" :class="healthScoreClass">
                   {{
                     isSystemIdle
                       ? t('admin.ops.idleStatus')
@@ -1073,7 +1052,7 @@ function handleToolbarRefresh() {
               </UButton>
 
               <template #content>
-                <h4 class="mb-3 flex items-center gap-2 border-b border-muted pb-2 text-sm font-bold text-highlighted">
+                <h4 class="mb-3 flex items-center gap-2 border-b border-muted pb-2 text-sm font-semibold text-highlighted">
                   <UIcon name="i-kubai-brain" class="size-4 shrink-0 text-primary" aria-hidden="true" />
                   {{ t('admin.ops.diagnosis.title') }}
                 </h4>
@@ -1096,7 +1075,7 @@ function handleToolbarRefresh() {
                   </div>
                 </div>
 
-                <div class="mt-3 border-t border-muted pt-2 text-[10px] text-dimmed">
+                <div class="mt-3 border-t border-muted pt-2 text-[11px] text-muted">
                   {{ t('admin.ops.diagnosis.footer') }}
                 </div>
               </template>
@@ -1112,11 +1091,12 @@ function handleToolbarRefresh() {
           <div class="flex h-full flex-col justify-center py-2">
             <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div class="flex items-center gap-2">
-                <div class="relative flex h-3 w-3 shrink-0">
-                  <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary/75 opacity-75 motion-reduce:animate-none"></span>
-                  <span class="relative inline-flex h-3 w-3 rounded-full bg-primary"></span>
-                </div>
-                <h3 class="text-xs font-bold uppercase tracking-wider text-dimmed">{{ t('admin.ops.realtime.title') }}</h3>
+                <span
+                  class="inline-flex size-2 shrink-0 rounded-full"
+                  :class="isSystemIdle ? 'bg-(--ui-text-dimmed)' : 'bg-primary'"
+                  aria-hidden="true"
+                ></span>
+                <h3 class="text-[11px] font-medium uppercase tracking-[0.04em] text-muted">{{ t('admin.ops.realtime.title') }}</h3>
                 <HelpTooltip v-if="!props.fullscreen" trigger="auto" :content="t('admin.ops.tooltips.qps')" />
               </div>
 
@@ -1127,9 +1107,9 @@ function handleToolbarRefresh() {
                   :key="window"
                   type="button"
                   :color="realtimeWindow === window ? 'primary' : 'neutral'"
-                  :variant="realtimeWindow === window ? 'solid' : 'soft'"
+                  :variant="realtimeWindow === window ? 'solid' : 'ghost'"
                   size="xs"
-                  class="min-h-11 rounded-md px-1.5 py-0.5 text-[9px] font-bold sm:min-h-0 sm:px-2 sm:text-[10px] [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                  class="min-h-11 rounded-md px-2 py-0.5 text-[11px] font-medium sm:min-h-0 sm:px-2 sm:text-xs [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
                   @click="realtimeWindow = window"
                 >
                   {{ window }}
@@ -1140,31 +1120,31 @@ function handleToolbarRefresh() {
             <div :class="props.fullscreen ? 'space-y-4' : 'space-y-3'">
               <!-- Row 1: Current -->
               <div>
-                <div :class="[props.fullscreen ? 'text-xs' : 'text-[10px]', 'font-bold uppercase text-dimmed']">{{ t('admin.ops.current') }}</div>
-                <div class="mt-1 flex flex-wrap items-baseline gap-x-4 gap-y-2">
+                <div :class="[props.fullscreen ? 'text-xs' : 'text-[11px]', 'font-medium uppercase tracking-[0.04em] text-muted']">{{ t('admin.ops.current') }}</div>
+                <div class="mt-1.5 flex flex-wrap items-baseline gap-x-4 gap-y-2">
                   <div class="flex items-baseline gap-1.5">
-                    <span :class="[props.fullscreen ? 'text-4xl' : 'text-xl sm:text-2xl', 'font-black tabular-nums text-highlighted']">{{ displayRealTimeQps.toFixed(1) }}</span>
-                    <span :class="[props.fullscreen ? 'text-sm' : 'text-xs', 'font-bold text-muted']">QPS</span>
+                    <span :class="[props.fullscreen ? 'text-4xl' : 'text-2xl sm:text-[28px]', 'font-semibold leading-none tracking-[-0.02em] tabular-nums text-highlighted']">{{ displayRealTimeQps.toFixed(1) }}</span>
+                    <span :class="[props.fullscreen ? 'text-sm' : 'text-xs', 'font-medium text-muted']">QPS</span>
                   </div>
                   <div class="flex items-baseline gap-1.5">
-                    <span :class="[props.fullscreen ? 'text-4xl' : 'text-xl sm:text-2xl', 'font-black tabular-nums text-highlighted']">{{ displayRealTimeTps.toFixed(1) }}</span>
-                    <span :class="[props.fullscreen ? 'text-sm' : 'text-xs', 'font-bold text-muted']">{{ t('admin.ops.tps') }}</span>
+                    <span :class="[props.fullscreen ? 'text-4xl' : 'text-2xl sm:text-[28px]', 'font-semibold leading-none tracking-[-0.02em] tabular-nums text-highlighted']">{{ displayRealTimeTps.toFixed(1) }}</span>
+                    <span :class="[props.fullscreen ? 'text-sm' : 'text-xs', 'font-medium text-muted']">{{ t('admin.ops.tps') }}</span>
                   </div>
                 </div>
               </div>
 
               <!-- Row 2: Peak + Average -->
-              <div class="grid grid-cols-2 gap-3">
+              <div class="grid grid-cols-2 gap-3 border-t border-default/70 pt-3">
                 <!-- Peak -->
                 <div>
-                  <div :class="[props.fullscreen ? 'text-xs' : 'text-[10px]', 'font-bold uppercase text-dimmed']">{{ t('admin.ops.peak') }}</div>
-                  <div :class="[props.fullscreen ? 'text-base' : 'text-sm', 'mt-1 space-y-0.5 font-medium text-muted']">
+                  <div :class="[props.fullscreen ? 'text-xs' : 'text-[11px]', 'font-medium uppercase tracking-[0.04em] text-muted']">{{ t('admin.ops.peak') }}</div>
+                  <div :class="[props.fullscreen ? 'text-base' : 'text-sm', 'mt-1 space-y-0.5 text-muted']">
                     <div class="flex items-baseline gap-1.5">
-                      <span class="font-black tabular-nums text-highlighted">{{ realtimeQpsPeakLabel }}</span>
+                      <span class="font-semibold tracking-[-0.02em] tabular-nums text-highlighted">{{ realtimeQpsPeakLabel }}</span>
                       <span class="text-xs">QPS</span>
                     </div>
                     <div class="flex items-baseline gap-1.5">
-                      <span class="font-black tabular-nums text-highlighted">{{ realtimeTpsPeakLabel }}</span>
+                      <span class="font-semibold tracking-[-0.02em] tabular-nums text-highlighted">{{ realtimeTpsPeakLabel }}</span>
                       <span class="text-xs">{{ t('admin.ops.tps') }}</span>
                     </div>
                   </div>
@@ -1172,55 +1152,31 @@ function handleToolbarRefresh() {
 
                 <!-- Average -->
                 <div>
-                  <div :class="[props.fullscreen ? 'text-xs' : 'text-[10px]', 'font-bold uppercase text-dimmed']">{{ t('admin.ops.average') }}</div>
-                  <div :class="[props.fullscreen ? 'text-base' : 'text-sm', 'mt-1 space-y-0.5 font-medium text-muted']">
+                  <div :class="[props.fullscreen ? 'text-xs' : 'text-[11px]', 'font-medium uppercase tracking-[0.04em] text-muted']">{{ t('admin.ops.average') }}</div>
+                  <div :class="[props.fullscreen ? 'text-base' : 'text-sm', 'mt-1 space-y-0.5 text-muted']">
                     <div class="flex items-baseline gap-1.5">
-                      <span class="font-black tabular-nums text-highlighted">{{ realtimeQpsAvgLabel }}</span>
+                      <span class="font-semibold tracking-[-0.02em] tabular-nums text-highlighted">{{ realtimeQpsAvgLabel }}</span>
                       <span class="text-xs">QPS</span>
                     </div>
                     <div class="flex items-baseline gap-1.5">
-                      <span class="font-black tabular-nums text-highlighted">{{ realtimeTpsAvgLabel }}</span>
+                      <span class="font-semibold tracking-[-0.02em] tabular-nums text-highlighted">{{ realtimeTpsAvgLabel }}</span>
                       <span class="text-xs">{{ t('admin.ops.tps') }}</span>
                     </div>
                   </div>
                 </div>
-              </div>
-
-              <!-- Animated Pulse Line (Heart Beat Animation) -->
-              <div class="h-8 w-full overflow-hidden opacity-50">
-                <svg class="h-full w-full" viewBox="0 0 280 32" preserveAspectRatio="none">
-                  <path
-                    d="M0 16 Q 20 16, 40 16 T 80 16 T 120 10 T 160 22 T 200 16 T 240 16 T 280 16"
-                    fill="none"
-                    stroke="var(--ui-primary)"
-                    stroke-width="2"
-                    vector-effect="non-scaling-stroke"
-                  >
-                    <animate
-                      v-if="!prefersReducedMotion"
-                      attributeName="d"
-                      dur="2s"
-                      repeatCount="indefinite"
-                      values="M0 16 Q 20 16, 40 16 T 80 16 T 120 10 T 160 22 T 200 16 T 240 16 T 280 16;
-                              M0 16 Q 20 16, 40 16 T 80 16 T 120 16 T 160 16 T 200 10 T 240 22 T 280 16;
-                              M0 16 Q 20 16, 40 16 T 80 16 T 120 16 T 160 16 T 200 16 T 240 16 T 280 16"
-                      keyTimes="0;0.5;1"
-                    />
-                  </path>
-                </svg>
               </div>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- Right: 6 cards (3 cols x 2 rows) -->
-      <div class="grid h-full grid-cols-1 content-center gap-4 sm:grid-cols-2 lg:col-span-7 lg:grid-cols-3">
+      <!-- Right: 6 cards (3 cols x 2 rows) in visual & keyboard DOM order 1..6 -->
+      <div class="grid h-full grid-cols-1 content-center gap-3 sm:grid-cols-2 sm:gap-4 lg:col-span-7 lg:grid-cols-3">
         <!-- Card 1: Requests -->
-        <div class="rounded-xl bg-muted p-4" style="order: 1;">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-1">
-              <span class="text-[10px] font-bold uppercase text-dimmed">{{ t('admin.ops.requestsTitle') }}</span>
+        <div class="rounded-xl bg-muted/45 p-4 ring-1 ring-default dark:bg-muted/50">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex min-w-0 items-center gap-1">
+              <span class="truncate text-[11px] font-medium uppercase tracking-[0.04em] text-muted">{{ t('admin.ops.requestsTitle') }}</span>
               <HelpTooltip v-if="!props.fullscreen" trigger="auto" :content="t('admin.ops.tooltips.totalRequests')" />
             </div>
             <UButton
@@ -1229,39 +1185,39 @@ function handleToolbarRefresh() {
               color="primary"
               variant="link"
               size="xs"
-              class="min-h-11 p-0 text-[10px] font-bold sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              class="shrink-0 min-h-11 p-0 text-xs font-medium sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               @click="openDetails({ title: t('admin.ops.requestDetails.title') })"
             >
               {{ t('admin.ops.requestDetails.details') }}
             </UButton>
           </div>
-          <div class="mt-2 space-y-2 text-xs">
-            <div class="flex justify-between">
+          <div class="mt-3 space-y-2 text-xs">
+            <div class="flex justify-between gap-2">
               <span class="text-muted">{{ t('admin.ops.requests') }}:</span>
-              <span class="font-bold tabular-nums text-highlighted">{{ totalRequestsLabel }}</span>
+              <span class="font-semibold tabular-nums text-highlighted">{{ totalRequestsLabel }}</span>
             </div>
-            <div class="flex justify-between">
+            <div class="flex justify-between gap-2">
               <span class="text-muted">{{ t('admin.ops.tokens') }}:</span>
-              <span class="font-bold tabular-nums text-highlighted">{{ totalTokensLabel }}</span>
+              <span class="font-medium tabular-nums text-highlighted">{{ totalTokensLabel }}</span>
             </div>
-            <div class="flex justify-between">
+            <div class="flex justify-between gap-2">
               <span class="text-muted">{{ t('admin.ops.avgQps') }}:</span>
-              <span class="font-bold tabular-nums text-highlighted">{{ qpsAvgLabel }}</span>
+              <span class="font-medium tabular-nums text-highlighted">{{ qpsAvgLabel }}</span>
             </div>
-            <div class="flex justify-between">
+            <div class="flex justify-between gap-2">
               <span class="text-muted">{{ t('admin.ops.avgTps') }}:</span>
-              <span class="font-bold tabular-nums text-highlighted">{{ tpsAvgLabel }}</span>
+              <span class="font-medium tabular-nums text-highlighted">{{ tpsAvgLabel }}</span>
             </div>
           </div>
         </div>
 
         <!-- Card 2: SLA -->
-        <div class="rounded-xl bg-muted p-4" style="order: 2;">
+        <div class="rounded-xl bg-muted/45 p-4 ring-1 ring-default dark:bg-muted/50">
           <div class="flex items-center justify-between gap-2">
             <div class="flex min-w-0 items-center gap-1.5">
-              <span class="truncate text-[10px] font-bold uppercase text-dimmed">{{ t('admin.ops.sla') }}</span>
+              <span class="truncate text-[11px] font-medium uppercase tracking-[0.04em] text-muted">{{ t('admin.ops.sla') }}</span>
               <HelpTooltip v-if="!props.fullscreen" trigger="auto" :content="t('admin.ops.tooltips.sla')" />
-              <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="getSLAThresholdLevel(slaPercent) === 'critical' ? 'bg-error' : getSLAThresholdLevel(slaPercent) === 'warning' ? 'bg-warning' : 'bg-success'"></span>
+              <span class="size-1.5 shrink-0 rounded-full" :class="getSLAThresholdLevel(slaPercent) === 'critical' ? 'bg-error' : getSLAThresholdLevel(slaPercent) === 'warning' ? 'bg-warning' : 'bg-success'"></span>
             </div>
             <UButton
               v-if="!props.fullscreen"
@@ -1269,143 +1225,35 @@ function handleToolbarRefresh() {
               color="primary"
               variant="link"
               size="xs"
-              class="shrink-0 min-h-11 p-0 text-[10px] font-bold sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              class="shrink-0 min-h-11 p-0 text-xs font-medium sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               @click="openDetails({ title: t('admin.ops.requestDetails.title'), kind: 'error' })"
             >
               {{ t('admin.ops.requestDetails.details') }}
             </UButton>
           </div>
-          <div class="mt-2 text-3xl font-black tabular-nums" :class="getThresholdColorClass(getSLAThresholdLevel(slaPercent))">
+          <div class="mt-3 text-[28px] font-semibold leading-none tracking-[-0.02em] tabular-nums" :class="getThresholdColorClass(getSLAThresholdLevel(slaPercent))">
             {{ slaPercent == null ? '-' : `${slaPercent.toFixed(3)}%` }}
           </div>
-          <div class="mt-3 h-2 w-full overflow-hidden rounded-full bg-elevated">
+          <div class="mt-3 h-1.5 w-full overflow-hidden rounded-sm bg-elevated">
             <div
-              class="h-full w-full origin-left rounded-full transition-[transform,background-color] duration-200 ease-[var(--ease-out)] motion-reduce:transition-none"
+              class="h-full w-full origin-left rounded-sm transition-[transform,background-color] duration-200 ease-[var(--ease-out)] motion-reduce:transition-none"
               :class="getSLAThresholdLevel(slaPercent) === 'critical' ? 'bg-error' : getSLAThresholdLevel(slaPercent) === 'warning' ? 'bg-warning' : 'bg-success'"
               :style="{ transform: `scaleX(${Math.min(1, Math.max(0, ((slaPercent ?? 0) - 90) / 10))})` }"
             ></div>
           </div>
           <div class="mt-3 text-xs">
-            <div class="flex justify-between">
+            <div class="flex justify-between gap-2">
               <span class="text-muted">{{ t('admin.ops.exceptions') }}:</span>
-              <span class="font-bold tabular-nums text-highlighted">{{ formatNumber((overview.request_count_sla ?? 0) - (overview.success_count ?? 0)) }}</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- Card 4: Request Duration -->
-        <div class="rounded-xl bg-muted p-4" style="order: 4;">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-1">
-              <span class="text-[10px] font-bold uppercase text-dimmed">{{ t('admin.ops.latencyDuration') }}</span>
-              <HelpTooltip v-if="!props.fullscreen" trigger="auto" :content="t('admin.ops.tooltips.latency')" />
-            </div>
-            <UButton
-              v-if="!props.fullscreen"
-              type="button"
-              color="primary"
-              variant="link"
-              size="xs"
-              class="min-h-11 p-0 text-[10px] font-bold sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-              @click="openDetails({ title: t('admin.ops.latencyDuration'), sort: 'duration_desc' })"
-            >
-              {{ t('admin.ops.requestDetails.details') }}
-            </UButton>
-          </div>
-          <div class="mt-2 flex items-baseline gap-2">
-            <div class="text-3xl font-black tabular-nums text-highlighted">
-              {{ durationP99Ms ?? '-' }}
-            </div>
-            <span class="text-xs font-bold text-dimmed">ms (P99)</span>
-          </div>
-          <div class="mt-3 grid grid-cols-1 gap-x-3 gap-y-1 text-xs 2xl:grid-cols-2">
-            <div class="flex items-baseline gap-1 whitespace-nowrap">
-              <span class="text-muted">P95:</span>
-              <span class="font-bold tabular-nums text-highlighted">{{ durationP95Ms ?? '-' }}</span>
-              <span class="text-dimmed">ms</span>
-            </div>
-            <div class="flex items-baseline gap-1 whitespace-nowrap">
-              <span class="text-muted">P90:</span>
-              <span class="font-bold tabular-nums text-highlighted">{{ durationP90Ms ?? '-' }}</span>
-              <span class="text-dimmed">ms</span>
-            </div>
-            <div class="flex items-baseline gap-1 whitespace-nowrap">
-              <span class="text-muted">P50:</span>
-              <span class="font-bold tabular-nums text-highlighted">{{ durationP50Ms ?? '-' }}</span>
-              <span class="text-dimmed">ms</span>
-            </div>
-            <div class="flex items-baseline gap-1 whitespace-nowrap">
-              <span class="text-muted">Avg:</span>
-              <span class="font-bold tabular-nums text-highlighted">{{ durationAvgMs ?? '-' }}</span>
-              <span class="text-dimmed">ms</span>
-            </div>
-            <div class="flex items-baseline gap-1 whitespace-nowrap">
-              <span class="text-muted">Max:</span>
-              <span class="font-bold tabular-nums text-highlighted">{{ durationMaxMs ?? '-' }}</span>
-              <span class="text-dimmed">ms</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- Card 5: TTFT -->
-        <div class="rounded-xl bg-muted p-4" style="order: 5;">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-1">
-              <span class="text-[10px] font-bold uppercase text-dimmed">TTFT</span>
-              <HelpTooltip v-if="!props.fullscreen" trigger="auto" :content="t('admin.ops.tooltips.ttft')" />
-            </div>
-            <UButton
-              v-if="!props.fullscreen"
-              type="button"
-              color="primary"
-              variant="link"
-              size="xs"
-              class="min-h-11 p-0 text-[10px] font-bold sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-              @click="openDetails({ title: t('admin.ops.ttftLabel'), kind: 'success', sort: 'ttft_desc' })"
-            >
-              {{ t('admin.ops.requestDetails.details') }}
-            </UButton>
-          </div>
-          <div class="mt-2 flex items-baseline gap-2">
-            <div class="text-3xl font-black tabular-nums" :class="getThresholdColorClass(getTTFTThresholdLevel(ttftP99Ms))">
-              {{ ttftP99Ms ?? '-' }}
-            </div>
-            <span class="text-xs font-bold text-dimmed">ms (P99)</span>
-          </div>
-          <div class="mt-3 grid grid-cols-1 gap-x-3 gap-y-1 text-xs 2xl:grid-cols-2">
-            <div class="flex items-baseline gap-1 whitespace-nowrap">
-              <span class="text-muted">P95:</span>
-              <span class="font-bold tabular-nums" :class="getThresholdColorClass(getTTFTThresholdLevel(ttftP95Ms))">{{ ttftP95Ms ?? '-' }}</span>
-              <span class="text-dimmed">ms</span>
-            </div>
-            <div class="flex items-baseline gap-1 whitespace-nowrap">
-              <span class="text-muted">P90:</span>
-              <span class="font-bold tabular-nums" :class="getThresholdColorClass(getTTFTThresholdLevel(ttftP90Ms))">{{ ttftP90Ms ?? '-' }}</span>
-              <span class="text-dimmed">ms</span>
-            </div>
-            <div class="flex items-baseline gap-1 whitespace-nowrap">
-              <span class="text-muted">P50:</span>
-              <span class="font-bold tabular-nums" :class="getThresholdColorClass(getTTFTThresholdLevel(ttftP50Ms))">{{ ttftP50Ms ?? '-' }}</span>
-              <span class="text-dimmed">ms</span>
-            </div>
-            <div class="flex items-baseline gap-1 whitespace-nowrap">
-              <span class="text-muted">Avg:</span>
-              <span class="font-bold tabular-nums" :class="getThresholdColorClass(getTTFTThresholdLevel(ttftAvgMs))">{{ ttftAvgMs ?? '-' }}</span>
-              <span class="text-dimmed">ms</span>
-            </div>
-            <div class="flex items-baseline gap-1 whitespace-nowrap">
-              <span class="text-muted">Max:</span>
-              <span class="font-bold tabular-nums" :class="getThresholdColorClass(getTTFTThresholdLevel(ttftMaxMs))">{{ ttftMaxMs ?? '-' }}</span>
-              <span class="text-dimmed">ms</span>
+              <span class="font-medium tabular-nums text-highlighted">{{ formatNumber((overview.request_count_sla ?? 0) - (overview.success_count ?? 0)) }}</span>
             </div>
           </div>
         </div>
 
         <!-- Card 3: Request Errors -->
-        <div class="rounded-xl bg-muted p-4" style="order: 3;">
+        <div class="rounded-xl bg-muted/45 p-4 ring-1 ring-default dark:bg-muted/50">
           <div class="flex items-center justify-between gap-2">
             <div class="flex min-w-0 items-center gap-1">
-              <span class="truncate text-[10px] font-bold uppercase text-dimmed">{{ t('admin.ops.requestErrors') }}</span>
+              <span class="truncate text-[11px] font-medium uppercase tracking-[0.04em] text-muted">{{ t('admin.ops.requestErrors') }}</span>
               <HelpTooltip v-if="!props.fullscreen" trigger="auto" :content="t('admin.ops.tooltips.errors')" />
             </div>
             <UButton
@@ -1414,32 +1262,140 @@ function handleToolbarRefresh() {
               color="primary"
               variant="link"
               size="xs"
-              class="shrink-0 min-h-11 p-0 text-[10px] font-bold sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              class="shrink-0 min-h-11 p-0 text-xs font-medium sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               @click="openErrorDetails('request')"
             >
               {{ t('admin.ops.requestDetails.details') }}
             </UButton>
           </div>
-          <div class="mt-2 text-3xl font-black tabular-nums" :class="getThresholdColorClass(getRequestErrorRateThresholdLevel(errorRatePercent))">
+          <div class="mt-3 text-[28px] font-semibold leading-none tracking-[-0.02em] tabular-nums" :class="getThresholdColorClass(getRequestErrorRateThresholdLevel(errorRatePercent))">
             {{ errorRatePercent == null ? '-' : `${errorRatePercent.toFixed(2)}%` }}
           </div>
           <div class="mt-3 space-y-1 text-xs">
-            <div class="flex justify-between">
+            <div class="flex justify-between gap-2">
               <span class="text-muted">{{ t('admin.ops.errorCount') }}:</span>
-              <span class="font-bold tabular-nums text-highlighted">{{ formatNumber(overview.error_count_sla ?? 0) }}</span>
+              <span class="font-medium tabular-nums text-highlighted">{{ formatNumber(overview.error_count_sla ?? 0) }}</span>
             </div>
-            <div class="flex justify-between">
+            <div class="flex justify-between gap-2">
               <span class="text-muted">{{ t('admin.ops.businessLimited') }}</span>
-              <span class="font-bold tabular-nums text-highlighted">{{ formatNumber(overview.business_limited_count ?? 0) }}</span>
+              <span class="font-medium tabular-nums text-highlighted">{{ formatNumber(overview.business_limited_count ?? 0) }}</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card 4: Request Duration -->
+        <div class="rounded-xl bg-muted/45 p-4 ring-1 ring-default dark:bg-muted/50">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex min-w-0 items-center gap-1">
+              <span class="truncate text-[11px] font-medium uppercase tracking-[0.04em] text-muted">{{ t('admin.ops.latencyDuration') }}</span>
+              <HelpTooltip v-if="!props.fullscreen" trigger="auto" :content="t('admin.ops.tooltips.latency')" />
+            </div>
+            <UButton
+              v-if="!props.fullscreen"
+              type="button"
+              color="primary"
+              variant="link"
+              size="xs"
+              class="shrink-0 min-h-11 p-0 text-xs font-medium sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              @click="openDetails({ title: t('admin.ops.latencyDuration'), sort: 'duration_desc' })"
+            >
+              {{ t('admin.ops.requestDetails.details') }}
+            </UButton>
+          </div>
+          <div class="mt-3 flex items-baseline gap-1.5">
+            <div class="text-[28px] font-semibold leading-none tracking-[-0.02em] tabular-nums text-highlighted">
+              {{ durationP99Ms ?? '-' }}
+            </div>
+            <span class="text-xs font-medium text-muted">ms (P99)</span>
+          </div>
+          <div class="mt-3 grid grid-cols-1 gap-x-3 gap-y-1 text-xs 2xl:grid-cols-2">
+            <div class="flex items-baseline gap-1 whitespace-nowrap">
+              <span class="text-muted">P95:</span>
+              <span class="font-medium tabular-nums text-highlighted">{{ durationP95Ms ?? '-' }}</span>
+              <span class="text-muted">ms</span>
+            </div>
+            <div class="flex items-baseline gap-1 whitespace-nowrap">
+              <span class="text-muted">P90:</span>
+              <span class="font-medium tabular-nums text-highlighted">{{ durationP90Ms ?? '-' }}</span>
+              <span class="text-muted">ms</span>
+            </div>
+            <div class="flex items-baseline gap-1 whitespace-nowrap">
+              <span class="text-muted">P50:</span>
+              <span class="font-medium tabular-nums text-highlighted">{{ durationP50Ms ?? '-' }}</span>
+              <span class="text-muted">ms</span>
+            </div>
+            <div class="flex items-baseline gap-1 whitespace-nowrap">
+              <span class="text-muted">Avg:</span>
+              <span class="font-medium tabular-nums text-highlighted">{{ durationAvgMs ?? '-' }}</span>
+              <span class="text-muted">ms</span>
+            </div>
+            <div class="flex items-baseline gap-1 whitespace-nowrap">
+              <span class="text-muted">Max:</span>
+              <span class="font-medium tabular-nums text-highlighted">{{ durationMaxMs ?? '-' }}</span>
+              <span class="text-muted">ms</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card 5: TTFT -->
+        <div class="rounded-xl bg-muted/45 p-4 ring-1 ring-default dark:bg-muted/50">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex min-w-0 items-center gap-1">
+              <span class="truncate text-[11px] font-medium uppercase tracking-[0.04em] text-muted">TTFT</span>
+              <HelpTooltip v-if="!props.fullscreen" trigger="auto" :content="t('admin.ops.tooltips.ttft')" />
+            </div>
+            <UButton
+              v-if="!props.fullscreen"
+              type="button"
+              color="primary"
+              variant="link"
+              size="xs"
+              class="shrink-0 min-h-11 p-0 text-xs font-medium sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              @click="openDetails({ title: t('admin.ops.ttftLabel'), kind: 'success', sort: 'ttft_desc' })"
+            >
+              {{ t('admin.ops.requestDetails.details') }}
+            </UButton>
+          </div>
+          <div class="mt-3 flex items-baseline gap-1.5">
+            <div class="text-[28px] font-semibold leading-none tracking-[-0.02em] tabular-nums" :class="getThresholdColorClass(getTTFTThresholdLevel(ttftP99Ms))">
+              {{ ttftP99Ms ?? '-' }}
+            </div>
+            <span class="text-xs font-medium text-muted">ms (P99)</span>
+          </div>
+          <div class="mt-3 grid grid-cols-1 gap-x-3 gap-y-1 text-xs 2xl:grid-cols-2">
+            <div class="flex items-baseline gap-1 whitespace-nowrap">
+              <span class="text-muted">P95:</span>
+              <span class="font-medium tabular-nums" :class="getThresholdColorClass(getTTFTThresholdLevel(ttftP95Ms))">{{ ttftP95Ms ?? '-' }}</span>
+              <span class="text-muted">ms</span>
+            </div>
+            <div class="flex items-baseline gap-1 whitespace-nowrap">
+              <span class="text-muted">P90:</span>
+              <span class="font-medium tabular-nums" :class="getThresholdColorClass(getTTFTThresholdLevel(ttftP90Ms))">{{ ttftP90Ms ?? '-' }}</span>
+              <span class="text-muted">ms</span>
+            </div>
+            <div class="flex items-baseline gap-1 whitespace-nowrap">
+              <span class="text-muted">P50:</span>
+              <span class="font-medium tabular-nums" :class="getThresholdColorClass(getTTFTThresholdLevel(ttftP50Ms))">{{ ttftP50Ms ?? '-' }}</span>
+              <span class="text-muted">ms</span>
+            </div>
+            <div class="flex items-baseline gap-1 whitespace-nowrap">
+              <span class="text-muted">Avg:</span>
+              <span class="font-medium tabular-nums" :class="getThresholdColorClass(getTTFTThresholdLevel(ttftAvgMs))">{{ ttftAvgMs ?? '-' }}</span>
+              <span class="text-muted">ms</span>
+            </div>
+            <div class="flex items-baseline gap-1 whitespace-nowrap">
+              <span class="text-muted">Max:</span>
+              <span class="font-medium tabular-nums" :class="getThresholdColorClass(getTTFTThresholdLevel(ttftMaxMs))">{{ ttftMaxMs ?? '-' }}</span>
+              <span class="text-muted">ms</span>
             </div>
           </div>
         </div>
 
         <!-- Card 6: Upstream Errors -->
-        <div class="rounded-xl bg-muted p-4" style="order: 6;">
+        <div class="rounded-xl bg-muted/45 p-4 ring-1 ring-default dark:bg-muted/50">
           <div class="flex items-center justify-between gap-2">
             <div class="flex min-w-0 items-center gap-1">
-              <span class="truncate text-[10px] font-bold uppercase text-dimmed">{{ t('admin.ops.upstreamErrors') }}</span>
+              <span class="truncate text-[11px] font-medium uppercase tracking-[0.04em] text-muted">{{ t('admin.ops.upstreamErrors') }}</span>
               <HelpTooltip v-if="!props.fullscreen" trigger="auto" :content="t('admin.ops.tooltips.upstreamErrors')" />
             </div>
             <UButton
@@ -1448,23 +1404,23 @@ function handleToolbarRefresh() {
               color="primary"
               variant="link"
               size="xs"
-              class="shrink-0 min-h-11 p-0 text-[10px] font-bold sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              class="shrink-0 min-h-11 p-0 text-xs font-medium sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               @click="openErrorDetails('upstream')"
             >
               {{ t('admin.ops.requestDetails.details') }}
             </UButton>
           </div>
-          <div class="mt-2 text-3xl font-black tabular-nums" :class="getThresholdColorClass(getUpstreamErrorRateThresholdLevel(upstreamErrorRatePercent))">
+          <div class="mt-3 text-[28px] font-semibold leading-none tracking-[-0.02em] tabular-nums" :class="getThresholdColorClass(getUpstreamErrorRateThresholdLevel(upstreamErrorRatePercent))">
             {{ upstreamErrorRatePercent == null ? '-' : `${upstreamErrorRatePercent.toFixed(2)}%` }}
           </div>
           <div class="mt-3 space-y-1 text-xs">
-            <div class="flex justify-between">
+            <div class="flex justify-between gap-2">
               <span class="text-muted">{{ t('admin.ops.errorCountExcl429529') }}:</span>
-              <span class="font-bold tabular-nums text-highlighted">{{ formatNumber(overview.upstream_error_count_excl_429_529 ?? 0) }}</span>
+              <span class="font-medium tabular-nums text-highlighted">{{ formatNumber(overview.upstream_error_count_excl_429_529 ?? 0) }}</span>
             </div>
-            <div class="flex justify-between">
+            <div class="flex justify-between gap-2">
               <span class="text-muted">429/529:</span>
-              <span class="font-bold tabular-nums text-highlighted">{{ formatNumber((overview.upstream_429_count ?? 0) + (overview.upstream_529_count ?? 0)) }}</span>
+              <span class="font-medium tabular-nums text-highlighted">{{ formatNumber((overview.upstream_429_count ?? 0) + (overview.upstream_529_count ?? 0)) }}</span>
             </div>
           </div>
         </div>
@@ -1472,32 +1428,32 @@ function handleToolbarRefresh() {
     </div>
 
     <!-- Integrated: System health (cards) -->
-    <div v-if="overview" class="mt-2 border-t border-muted pt-4">
+    <div v-if="overview" class="border-t border-muted pt-4">
       <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         <!-- CPU -->
-        <div class="rounded-xl bg-muted p-3">
+        <div class="rounded-xl bg-muted/45 p-3 ring-1 ring-default dark:bg-muted/50">
           <div class="flex items-center gap-1">
-            <div class="text-[10px] font-bold uppercase tracking-wider text-dimmed">CPU</div>
+            <div class="text-[11px] font-medium uppercase tracking-[0.04em] text-muted">CPU</div>
             <HelpTooltip v-if="!props.fullscreen" trigger="auto" :content="t('admin.ops.tooltips.cpu')" />
           </div>
-          <div class="mt-1 text-lg font-black tabular-nums" :class="cpuPercentClass">
+          <div class="mt-1.5 text-xl font-semibold leading-tight tracking-[-0.02em] tabular-nums" :class="cpuPercentClass">
             {{ cpuPercentValue == null ? '-' : `${cpuPercentValue.toFixed(1)}%` }}
           </div>
-          <div v-if="!props.fullscreen" class="mt-1 text-[10px] tabular-nums text-muted">
+          <div v-if="!props.fullscreen" class="mt-1 text-[11px] leading-relaxed tabular-nums text-muted break-words">
             {{ t('common.warning') }} 80% · {{ t('common.critical') }} 95%
           </div>
         </div>
 
         <!-- MEM -->
-        <div class="rounded-xl bg-muted p-3">
+        <div class="rounded-xl bg-muted/45 p-3 ring-1 ring-default dark:bg-muted/50">
           <div class="flex items-center gap-1">
-            <div class="text-[10px] font-bold uppercase tracking-wider text-dimmed">{{ t('admin.ops.memory') }}</div>
+            <div class="text-[11px] font-medium uppercase tracking-[0.04em] text-muted">{{ t('admin.ops.memory') }}</div>
             <HelpTooltip v-if="!props.fullscreen" trigger="auto" :content="t('admin.ops.tooltips.memory')" />
           </div>
-          <div class="mt-1 text-lg font-black tabular-nums" :class="memPercentClass">
+          <div class="mt-1.5 text-xl font-semibold leading-tight tracking-[-0.02em] tabular-nums" :class="memPercentClass">
             {{ memPercentValue == null ? '-' : `${memPercentValue.toFixed(1)}%` }}
           </div>
-          <div v-if="!props.fullscreen" class="mt-1 text-[10px] tabular-nums text-muted">
+          <div v-if="!props.fullscreen" class="mt-1 text-[11px] leading-relaxed tabular-nums text-muted break-words">
             {{
               systemMetrics?.memory_used_mb == null || systemMetrics?.memory_total_mb == null
                 ? '-'
@@ -1507,15 +1463,15 @@ function handleToolbarRefresh() {
         </div>
 
         <!-- DB -->
-        <div class="rounded-xl bg-muted p-3">
+        <div class="rounded-xl bg-muted/45 p-3 ring-1 ring-default dark:bg-muted/50">
           <div class="flex items-center gap-1">
-            <div class="text-[10px] font-bold uppercase tracking-wider text-dimmed">{{ t('admin.ops.db') }}</div>
+            <div class="text-[11px] font-medium uppercase tracking-[0.04em] text-muted">{{ t('admin.ops.db') }}</div>
             <HelpTooltip v-if="!props.fullscreen" trigger="auto" :content="t('admin.ops.tooltips.db')" />
           </div>
-          <div class="mt-1 text-lg font-black tabular-nums" :class="dbMiddleClass">
+          <div class="mt-1.5 text-xl font-semibold leading-tight tracking-[-0.02em] tabular-nums" :class="dbMiddleClass">
             {{ dbMiddleLabel }}
           </div>
-          <div v-if="!props.fullscreen" class="mt-1 text-[10px] tabular-nums text-muted">
+          <div v-if="!props.fullscreen" class="mt-1 text-[11px] leading-relaxed tabular-nums text-muted break-words">
             {{ t('admin.ops.conns') }} {{ dbConnOpenValue ?? '-' }} / {{ dbMaxOpenConnsValue ?? '-' }}
             · {{ t('admin.ops.active') }} {{ dbConnActiveValue ?? '-' }}
             · {{ t('admin.ops.idle') }} {{ dbConnIdleValue ?? '-' }}
@@ -1524,15 +1480,15 @@ function handleToolbarRefresh() {
         </div>
 
         <!-- Redis -->
-        <div class="rounded-xl bg-muted p-3">
+        <div class="rounded-xl bg-muted/45 p-3 ring-1 ring-default dark:bg-muted/50">
           <div class="flex items-center gap-1">
-            <div class="text-[10px] font-bold uppercase tracking-wider text-dimmed">Redis</div>
+            <div class="text-[11px] font-medium uppercase tracking-[0.04em] text-muted">Redis</div>
             <HelpTooltip v-if="!props.fullscreen" trigger="auto" :content="t('admin.ops.tooltips.redis')" />
           </div>
-          <div class="mt-1 text-lg font-black tabular-nums" :class="redisMiddleClass">
+          <div class="mt-1.5 text-xl font-semibold leading-tight tracking-[-0.02em] tabular-nums" :class="redisMiddleClass">
             {{ redisMiddleLabel }}
           </div>
-          <div v-if="!props.fullscreen" class="mt-1 text-[10px] tabular-nums text-muted">
+          <div v-if="!props.fullscreen" class="mt-1 text-[11px] leading-relaxed tabular-nums text-muted break-words">
             {{ t('admin.ops.conns') }} {{ redisConnTotalValue ?? '-' }} / {{ redisPoolSizeValue ?? '-' }}
             <span v-if="redisConnActiveValue != null"> · {{ t('admin.ops.active') }} {{ redisConnActiveValue }} </span>
             <span v-if="redisConnIdleValue != null"> · {{ t('admin.ops.idle') }} {{ redisConnIdleValue }} </span>
@@ -1540,15 +1496,15 @@ function handleToolbarRefresh() {
         </div>
 
         <!-- Goroutines -->
-        <div class="rounded-xl bg-muted p-3">
+        <div class="rounded-xl bg-muted/45 p-3 ring-1 ring-default dark:bg-muted/50">
           <div class="flex items-center gap-1">
-            <div class="text-[10px] font-bold uppercase tracking-wider text-dimmed">{{ t('admin.ops.goroutines') }}</div>
+            <div class="text-[11px] font-medium uppercase tracking-[0.04em] text-muted">{{ t('admin.ops.goroutines') }}</div>
             <HelpTooltip v-if="!props.fullscreen" trigger="auto" :content="t('admin.ops.tooltips.goroutines')" />
           </div>
-          <div class="mt-1 text-lg font-black tabular-nums" :class="goroutineStatusClass">
+          <div class="mt-1.5 text-xl font-semibold leading-tight tracking-[-0.02em] tabular-nums" :class="goroutineStatusClass">
             {{ goroutineStatusLabel }}
           </div>
-          <div v-if="!props.fullscreen" class="mt-1 text-[10px] tabular-nums text-muted">
+          <div v-if="!props.fullscreen" class="mt-1 text-[11px] leading-relaxed tabular-nums text-muted break-words">
             {{ t('admin.ops.current') }} <span class="font-mono">{{ goroutineCountValue ?? '-' }}</span>
             · {{ t('common.warning') }} <span class="font-mono">{{ goroutinesWarnThreshold }}</span>
             · {{ t('common.critical') }} <span class="font-mono">{{ goroutinesCriticalThreshold }}</span>
@@ -1559,10 +1515,10 @@ function handleToolbarRefresh() {
         </div>
 
         <!-- Jobs -->
-        <div class="rounded-xl bg-muted p-3">
+        <div class="rounded-xl bg-muted/45 p-3 ring-1 ring-default dark:bg-muted/50">
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-1">
-              <div class="text-[10px] font-bold uppercase tracking-wider text-dimmed">{{ t('admin.ops.jobs') }}</div>
+              <div class="text-[11px] font-medium uppercase tracking-[0.04em] text-muted">{{ t('admin.ops.jobs') }}</div>
               <HelpTooltip v-if="!props.fullscreen" trigger="auto" :content="t('admin.ops.tooltips.jobs')" />
             </div>
             <UButton
@@ -1571,18 +1527,18 @@ function handleToolbarRefresh() {
               color="primary"
               variant="link"
               size="xs"
-              class="min-h-11 p-0 text-[10px] font-bold sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              class="shrink-0 min-h-11 p-0 text-xs font-medium sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               @click="openJobsDetails"
             >
               {{ t('admin.ops.requestDetails.details') }}
             </UButton>
           </div>
 
-          <div class="mt-1 text-lg font-black tabular-nums" :class="jobsStatusClass">
+          <div class="mt-1.5 text-xl font-semibold leading-tight tracking-[-0.02em] tabular-nums" :class="jobsStatusClass">
             {{ jobsStatusLabel }}
           </div>
 
-          <div v-if="!props.fullscreen" class="mt-1 text-[10px] tabular-nums text-muted">
+          <div v-if="!props.fullscreen" class="mt-1 text-[11px] leading-relaxed tabular-nums text-muted break-words">
             {{ t('common.total') }} <span class="font-mono">{{ jobHeartbeats.length }}</span>
             · {{ t('common.warning') }} <span class="font-mono">{{ jobsWarnCount }}</span>
           </div>

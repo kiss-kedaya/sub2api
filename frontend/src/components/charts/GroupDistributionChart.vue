@@ -1,10 +1,7 @@
 <template>
-  <UCard
-    class="rounded-2xl shadow-xs dark:shadow-none"
-    :ui="{ root: 'rounded-2xl', header: 'flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 sm:px-6', body: 'p-5 sm:p-6' }"
-  >
+  <UCard :ui="chartCardUi">
     <template #header>
-      <h3 :class="layout === 'table' ? 'text-sm font-semibold text-highlighted' : 'text-xs font-medium uppercase text-muted'">
+      <h3 :class="layout === 'table' ? 'text-sm font-semibold text-highlighted' : 'text-xs font-medium text-muted'">
         {{ t('admin.dashboard.groupDistribution') }}
       </h3>
       <UTabs
@@ -38,26 +35,61 @@
       @select="(group) => toggleBreakdown('group', group.group_id)"
     >
       <template #group-cell="{ row }">
-        <span
-          class="inline-flex items-center gap-1.5 truncate font-medium"
-          :class="[
-            layout === 'table' ? 'max-w-[200px] @md:max-w-[280px] @lg:max-w-[340px]' : 'max-w-[150px] @lg:max-w-[180px]',
-            row.original.deleted ? 'text-dimmed line-through' : enableBreakdown && row.original.group_id > 0 ? 'text-primary' : 'text-highlighted'
-          ]"
-          :title="row.original.group_name || String(row.original.group_id)"
-        >
+        <span class="inline-flex min-w-0 items-center gap-1.5">
           <span
             v-if="layout !== 'table'"
             class="size-2 shrink-0 rounded-full"
             aria-hidden="true"
             :style="{ backgroundColor: groupRowColor(row.index) }"
           />
-          <UIcon
+          <HelpTooltip
             v-if="enableBreakdown && row.original.group_id > 0"
-            :name="expandedKey === `group-${row.original.group_id}` ? 'i-kubai-chevron-down' : 'i-kubai-chevron-right'"
-            class="size-3 shrink-0"
-          />
-          <span class="truncate">{{ row.original.group_name || t('admin.dashboard.noGroup') }}</span>
+            trigger="hover"
+            :content="groupDisplayLabel(row.original)"
+            width-class="w-max max-w-[calc(100vw-2rem)]"
+            class="!ml-0 min-w-0"
+          >
+            <template #trigger>
+              <button
+                type="button"
+                class="group inline-flex items-center gap-1 truncate rounded-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+                :class="[
+                  layout === 'table' ? 'max-w-[200px] @md:max-w-[280px] @lg:max-w-[340px]' : 'max-w-[150px] @lg:max-w-[180px]',
+                  row.original.deleted ? 'text-dimmed line-through' : 'text-highlighted hover:text-primary'
+                ]"
+                :title="groupDisplayLabel(row.original)"
+                :aria-expanded="expandedKey === `group-${row.original.group_id}`"
+                @click.stop="toggleBreakdown('group', row.original.group_id)"
+              >
+                <UIcon
+                  :name="expandedKey === `group-${row.original.group_id}` ? 'i-kubai-chevron-down' : 'i-kubai-chevron-right'"
+                  class="size-3 shrink-0 text-muted transition-colors group-hover:text-primary"
+                />
+                <span class="truncate">{{ groupDisplayLabel(row.original) }}</span>
+              </button>
+            </template>
+          </HelpTooltip>
+          <HelpTooltip
+            v-else
+            trigger="auto"
+            :content="groupDisplayLabel(row.original)"
+            width-class="w-max max-w-[calc(100vw-2rem)]"
+            class="!ml-0 min-w-0"
+          >
+            <template #trigger>
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 truncate rounded-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+                :class="[
+                  layout === 'table' ? 'max-w-[200px] @md:max-w-[280px] @lg:max-w-[340px]' : 'max-w-[150px] @lg:max-w-[180px]',
+                  row.original.deleted ? 'text-dimmed line-through' : 'text-highlighted'
+                ]"
+                :title="groupDisplayLabel(row.original)"
+              >
+                <span class="truncate">{{ groupDisplayLabel(row.original) }}</span>
+              </button>
+            </template>
+          </HelpTooltip>
           <UBadge v-if="row.original.deleted" color="neutral" variant="subtle" size="sm" class="shrink-0">
             {{ t('admin.dashboard.deletedGroup') }}
           </UBadge>
@@ -65,6 +97,12 @@
       </template>
       <!-- User breakdown sub-rows -->
       <template #expanded>
+        <p
+          v-if="expandedGroupName"
+          class="mb-1.5 break-all font-mono text-[11px] font-medium text-highlighted @md:hidden"
+        >
+          {{ expandedGroupName }}
+        </p>
         <UserBreakdownSubTable
           :items="breakdownItems"
           :loading="breakdownLoading"
@@ -84,13 +122,18 @@ import { useI18n } from 'vue-i18n'
 import { Chart as ChartJS, ArcElement, Tooltip, Legend } from 'chart.js'
 import type { TableColumn } from '@nuxt/ui'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UserBreakdownSubTable from './UserBreakdownSubTable.vue'
 import DistributionPanel from './DistributionPanel.vue'
+import { chartCardUi } from '@/components/dashboard/dashboardUi'
 import {
   aggregateDoughnutSlices,
   chartTooltipStyle,
   doughnutDataset,
+  formatChartCost as formatCost,
+  formatChartTokens as formatTokens,
   segmentedTabsUi,
+  toFiniteChartNumber as toFiniteNumber,
   underlineTabsUi,
   useChartTheme
 } from './chartTheme'
@@ -131,6 +174,13 @@ const expandedKey = ref<string | null>(null)
 const breakdownItems = ref<UserBreakdownItem[]>([])
 const breakdownLoading = ref(false)
 const showAccountCost = computed(() => props.showAccountCost)
+const groupDisplayLabel = (group: GroupStat) => group.group_name || t('admin.dashboard.noGroup')
+const expandedGroupName = computed(() => {
+  if (!expandedKey.value?.startsWith('group-')) return ''
+  const id = Number(expandedKey.value.slice('group-'.length))
+  const found = displayGroupStats.value.find((g) => g.group_id === id)
+  return found ? groupDisplayLabel(found) : ''
+})
 
 const toggleBreakdown = async (type: string, id: number | string) => {
   if (!props.enableBreakdown) return
@@ -174,11 +224,11 @@ const columns = computed<TableColumn<GroupStat>[]>(() => [
   { id: 'group', header: t('admin.dashboard.group') },
   { id: 'requests', header: rightHeader(t('admin.dashboard.requests')), cell: ({ row }) => numberCell(formatNumber(row.original.requests)) },
   { id: 'tokens', header: rightHeader(t('admin.dashboard.tokens')), cell: ({ row }) => numberCell(formatTokens(row.original.total_tokens)) },
-  { id: 'actual', header: rightHeader(t('admin.dashboard.actual')), cell: ({ row }) => numberCell(`$${formatCost(row.original.actual_cost)}`, 'text-success') },
+  { id: 'actual', header: rightHeader(t('admin.dashboard.actual')), cell: ({ row }) => numberCell(`$${formatCost(row.original.actual_cost)}`, 'font-medium text-highlighted') },
   ...(showAccountCost.value
-    ? [{ id: 'account', header: rightHeader(t('admin.dashboard.accountCost')), cell: ({ row }: { row: { original: GroupStat } }) => numberCell(`$${formatCost(row.original.account_cost)}`, 'text-warning') }]
+    ? [{ id: 'account', header: rightHeader(t('admin.dashboard.accountCost')), cell: ({ row }: { row: { original: GroupStat } }) => numberCell(`$${formatCost(row.original.account_cost)}`, 'text-default') }]
     : []),
-  { id: 'standard', header: rightHeader(t('admin.dashboard.standard')), cell: ({ row }) => numberCell(`$${formatCost(row.original.cost)}`, 'text-dimmed') }
+  { id: 'standard', header: rightHeader(t('admin.dashboard.standard')), cell: ({ row }) => numberCell(`$${formatCost(row.original.cost)}`, 'text-muted') }
 ])
 
 const displayGroupStats = computed(() => {
@@ -262,36 +312,8 @@ const doughnutOptions = computed(() => ({
   }
 }))
 
-const formatTokens = (value: number): string => {
-  if (value >= 1_000_000_000) {
-    return `${(value / 1_000_000_000).toFixed(2)}B`
-  } else if (value >= 1_000_000) {
-    return `${(value / 1_000_000).toFixed(2)}M`
-  } else if (value >= 1_000) {
-    return `${(value / 1_000).toFixed(2)}K`
-  }
-  return value.toLocaleString()
-}
-
 const formatNumber = (value: number): string => {
   return toFiniteNumber(value).toLocaleString()
-}
-
-const toFiniteNumber = (value: unknown): number => {
-  const numberValue = Number(value)
-  return Number.isFinite(numberValue) ? numberValue : 0
-}
-
-const formatCost = (value: number | null | undefined): string => {
-  const safeValue = toFiniteNumber(value)
-  if (safeValue >= 1000) {
-    return (safeValue / 1000).toFixed(2) + 'K'
-  } else if (safeValue >= 1) {
-    return safeValue.toFixed(2)
-  } else if (safeValue >= 0.01) {
-    return safeValue.toFixed(3)
-  }
-  return safeValue.toFixed(4)
 }
 </script>
 

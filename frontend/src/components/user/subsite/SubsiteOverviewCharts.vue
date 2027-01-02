@@ -1,5 +1,5 @@
 <template>
-  <section class="space-y-3.5" data-testid="subsite-overview-charts">
+  <section class="space-y-3" data-testid="subsite-overview-charts" :aria-busy="loading || undefined">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex min-w-0 items-center gap-2">
         <h2 class="truncate text-base font-semibold tracking-[-0.015em] text-highlighted">
@@ -9,14 +9,14 @@
           color="neutral"
           variant="subtle"
           size="xs"
-          class="shrink-0"
+          class="shrink-0 rounded-sm"
           data-testid="subsite-overview-charts-granularity"
         >
           {{ granularity === 'hour' ? t('subsiteAdmin.overview.chartsGranularityHour') : t('subsiteAdmin.overview.chartsGranularityDay') }}
         </UBadge>
       </div>
       <span
-        class="inline-flex items-center gap-1.5 rounded-full border border-default/80 bg-muted/45 px-2.5 py-0.5 text-xs tabular-nums text-muted"
+        class="text-xs tabular-nums text-muted"
         data-testid="subsite-overview-charts-range"
       >
         {{ rangeLabel }}
@@ -28,7 +28,7 @@
         <TokenUsageTrend
           class="h-full"
           :trend-data="trendData"
-          :loading="loading"
+          :loading="trendLoading"
           :error="trendError"
         />
       </div>
@@ -37,7 +37,7 @@
           v-model:metric="modelMetric"
           class="h-full"
           :model-stats="modelStats"
-          :loading="loading"
+          :loading="modelsLoading"
           :model-stats-error="modelStatsError"
           :show-account-cost="false"
           :show-source-toggle="false"
@@ -70,6 +70,15 @@ const trendData = ref<TrendDataPoint[]>([])
 const modelStats = ref<ModelStat[]>([])
 const modelMetric = ref<'tokens' | 'actual_cost'>('tokens')
 const loading = ref(false)
+const loadedPeriod = ref<SubsiteOverviewPeriod | null>(null)
+// Keep same-period refreshes silent when a chart already has valid data; show loading on initial load,
+// period switches, or retries when that chart currently has no data to display.
+const trendLoading = computed(
+  () => loading.value && (loadedPeriod.value !== props.period || trendData.value.length === 0),
+)
+const modelsLoading = computed(
+  () => loading.value && (loadedPeriod.value !== props.period || modelStats.value.length === 0),
+)
 const trendError = ref(false)
 const modelStatsError = ref(false)
 let loadSeq = 0
@@ -117,7 +126,8 @@ const rangeLabel = computed(() => {
 
 async function loadCharts(): Promise<void> {
   const seq = ++loadSeq
-  const { startDate, endDate, granularity: reqGranularity } = resolveRange(props.period)
+  const requestedPeriod = props.period
+  const { startDate, endDate, granularity: reqGranularity } = resolveRange(requestedPeriod)
   const baseParams = {
     start_date: startDate,
     end_date: endDate,
@@ -157,6 +167,7 @@ async function loadCharts(): Promise<void> {
     }
   } finally {
     if (seq === loadSeq) {
+      loadedPeriod.value = requestedPeriod
       loading.value = false
     }
   }

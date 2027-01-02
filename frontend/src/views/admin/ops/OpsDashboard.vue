@@ -1,12 +1,14 @@
 <template>
   <component :is="isFullscreen ? 'div' : AppLayout" :class="isFullscreen ? 'console-signal flex min-h-dvh flex-col justify-center bg-(--app-page-bg)' : ''">
-    <div :class="[isFullscreen ? 'p-4 md:p-6' : '', 'space-y-6 pb-12']">
-      <div
+    <div :class="[isFullscreen ? 'p-4 md:p-6' : '', 'flex min-w-0 flex-col gap-4 pb-6 sm:gap-6']">
+      <UAlert
         v-if="errorMessage"
-        class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-800/50 dark:bg-red-950/30 dark:text-red-300"
-      >
-        {{ errorMessage }}
-      </div>
+        role="alert"
+        color="error"
+        variant="subtle"
+        icon="i-kubai-circle-alert"
+        :title="errorMessage"
+      />
 
       <OpsDashboardSkeleton v-if="showInitialSkeleton" :fullscreen="isFullscreen" />
 
@@ -40,7 +42,7 @@
       />
 
       <!-- Row: Concurrency + Throughput -->
-      <div v-if="opsEnabled && hasLoadedOnce" class="grid grid-cols-1 gap-6 lg:grid-cols-4">
+      <div v-if="opsEnabled && hasLoadedOnce" class="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-4">
         <div class="lg:col-span-1 min-h-[360px]">
           <OpsConcurrencyCard :platform-filter="platform" :group-id-filter="groupId" :refresh-token="dashboardRefreshToken" />
         </div>
@@ -68,7 +70,7 @@
       </div>
 
       <!-- Row: Visual Analysis (baseline 3-up grid) -->
-      <div v-if="opsEnabled && hasLoadedOnce" class="grid grid-cols-1 gap-6 md:grid-cols-3">
+      <div v-if="opsEnabled && hasLoadedOnce" class="grid grid-cols-1 gap-4 sm:gap-6 md:grid-cols-3">
         <OpsLatencyChart :latency-data="latencyHistogram" :loading="showLatencyLoading" />
         <OpsErrorDistributionChart
           :data="errorDistribution"
@@ -85,7 +87,7 @@
       </div>
 
       <!-- Row: Server System Performance Trend (instance-global) -->
-      <div v-if="opsEnabled && hasLoadedOnce" class="grid grid-cols-1 gap-6">
+      <div v-if="opsEnabled && hasLoadedOnce" class="grid grid-cols-1 gap-4 sm:gap-6">
         <div class="h-[340px] sm:h-[360px]">
           <OpsSystemMetricsTrendChart
             :points="systemMetricsTrend?.points ?? []"
@@ -97,7 +99,7 @@
       </div>
 
       <!-- Row: OpenAI Token Stats -->
-      <div v-if="opsEnabled && showOpenAITokenStats && hasLoadedOnce" class="grid grid-cols-1 gap-6">
+      <div v-if="opsEnabled && showOpenAITokenStats && hasLoadedOnce" class="grid grid-cols-1 gap-4 sm:gap-6">
         <OpsOpenAITokenStatsCard
           :platform-filter="platform"
           :group-id-filter="groupId"

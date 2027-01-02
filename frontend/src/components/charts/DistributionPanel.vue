@@ -20,12 +20,12 @@
         <span class="max-w-full truncate text-sm font-semibold tracking-tight text-highlighted tabular-nums @xl:text-base">
           {{ centerValue }}
         </span>
-        <span v-if="centerLabel" class="mt-0.5 max-w-full truncate text-[10px] font-medium text-muted">
+        <span v-if="centerLabel" class="mt-0.5 max-w-full truncate text-[11px] font-medium text-muted">
           {{ centerLabel }}
         </span>
       </div>
     </div>
-    <div class="max-h-56 w-full min-w-0 flex-1 overflow-auto [-webkit-overflow-scrolling:touch]">
+    <div :class="[isTableLayout ? 'max-h-80' : 'max-h-56', 'w-full min-w-0 flex-1 overflow-auto [-webkit-overflow-scrolling:touch]']">
       <UTable
         :data="rows"
         :columns="columns"
@@ -89,7 +89,7 @@ const doughnutTableUi = {
 const tableFirstUi = {
   base: 'w-full text-xs',
   thead: 'bg-default',
-  th: 'px-2 py-2 text-xs font-medium text-dimmed whitespace-nowrap first:pl-0 last:pr-0',
+  th: 'px-2 py-2 text-xs font-medium text-muted whitespace-nowrap first:pl-0 last:pr-0',
   td: 'px-2 py-2.5 text-xs text-muted whitespace-nowrap first:pl-0 last:pr-0',
   separator: 'h-px bg-(--ui-border-muted)',
   tbody: 'divide-y divide-default'

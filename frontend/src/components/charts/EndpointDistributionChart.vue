@@ -1,10 +1,7 @@
 <template>
-  <UCard
-    class="rounded-2xl shadow-xs dark:shadow-none"
-    :ui="{ root: 'rounded-2xl', header: 'flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 sm:px-6', body: 'p-5 sm:p-6' }"
-  >
+  <UCard :ui="chartCardUi">
     <template #header>
-      <h3 :class="layout === 'table' ? 'text-sm font-semibold text-highlighted' : 'text-xs font-medium uppercase text-muted'">
+      <h3 :class="layout === 'table' ? 'text-sm font-semibold text-highlighted' : 'text-xs font-medium text-muted'">
         {{ title || t('usage.endpointDistribution') }}
       </h3>
       <div class="flex flex-wrap items-center justify-end gap-2">
@@ -50,29 +47,64 @@
       @select="(item) => toggleBreakdown(item.endpoint)"
     >
       <template #endpoint-cell="{ row }">
-        <span
-          class="inline-flex items-center gap-1.5 truncate font-medium"
-          :class="[
-            layout === 'table' ? 'max-w-[200px] @md:max-w-[280px] @lg:max-w-[340px]' : 'max-w-[180px]',
-            enableBreakdown ? 'text-primary' : 'text-highlighted'
-          ]"
-          :title="row.original.endpoint"
-        >
+        <span class="inline-flex min-w-0 items-center gap-1.5">
           <span
             v-if="layout !== 'table'"
             class="size-2 shrink-0 rounded-full"
             aria-hidden="true"
             :style="{ backgroundColor: endpointRowColor(row.index) }"
           />
-          <UIcon
+          <HelpTooltip
             v-if="enableBreakdown"
-            :name="expandedKey === row.original.endpoint ? 'i-kubai-chevron-down' : 'i-kubai-chevron-right'"
-            class="size-3 shrink-0"
-          />
-          <span class="truncate">{{ row.original.endpoint }}</span>
+            trigger="hover"
+            :content="row.original.endpoint"
+            width-class="w-max max-w-[calc(100vw-2rem)]"
+            class="!ml-0 min-w-0"
+          >
+            <template #trigger>
+              <button
+                type="button"
+                class="group inline-flex items-center gap-1 truncate rounded-sm font-medium text-highlighted transition-colors hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+                :class="layout === 'table' ? 'max-w-[200px] @md:max-w-[280px] @lg:max-w-[340px]' : 'max-w-[180px]'"
+                :title="row.original.endpoint"
+                :aria-expanded="expandedKey === row.original.endpoint"
+                @click.stop="toggleBreakdown(row.original.endpoint)"
+              >
+                <UIcon
+                  :name="expandedKey === row.original.endpoint ? 'i-kubai-chevron-down' : 'i-kubai-chevron-right'"
+                  class="size-3 shrink-0 text-muted transition-colors group-hover:text-primary"
+                />
+                <span class="truncate">{{ row.original.endpoint }}</span>
+              </button>
+            </template>
+          </HelpTooltip>
+          <HelpTooltip
+            v-else
+            trigger="auto"
+            :content="row.original.endpoint"
+            width-class="w-max max-w-[calc(100vw-2rem)]"
+            class="!ml-0 min-w-0"
+          >
+            <template #trigger>
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 truncate rounded-sm font-medium text-highlighted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+                :class="layout === 'table' ? 'max-w-[200px] @md:max-w-[280px] @lg:max-w-[340px]' : 'max-w-[180px]'"
+                :title="row.original.endpoint"
+              >
+                <span class="truncate">{{ row.original.endpoint }}</span>
+              </button>
+            </template>
+          </HelpTooltip>
         </span>
       </template>
       <template #expanded>
+        <p
+          v-if="expandedKey"
+          class="mb-1.5 break-all font-mono text-[11px] font-medium text-highlighted @md:hidden"
+        >
+          {{ expandedKey }}
+        </p>
         <UserBreakdownSubTable :items="breakdownItems" :loading="breakdownLoading" :show-account-cost="showAccountCost" />
       </template>
     </DistributionPanel>
@@ -88,12 +120,16 @@ import { useI18n } from 'vue-i18n'
 import { Chart as ChartJS, ArcElement, Tooltip, Legend } from 'chart.js'
 import type { TableColumn } from '@nuxt/ui'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UserBreakdownSubTable from './UserBreakdownSubTable.vue'
 import DistributionPanel from './DistributionPanel.vue'
+import { chartCardUi } from '@/components/dashboard/dashboardUi'
 import {
   aggregateDoughnutSlices,
   chartTooltipStyle,
   doughnutDataset,
+  formatChartCost as formatCost,
+  formatChartTokens as formatTokens,
   segmentedTabsUi,
   underlineTabsUi,
   useChartTheme
@@ -198,11 +234,11 @@ const columns = computed<TableColumn<EndpointStat>[]>(() => [
   { id: 'endpoint', header: t('usage.endpoint') },
   { id: 'requests', header: rightHeader(t('admin.dashboard.requests')), cell: ({ row }) => numberCell(formatNumber(row.original.requests)) },
   { id: 'tokens', header: rightHeader(t('admin.dashboard.tokens')), cell: ({ row }) => numberCell(formatTokens(row.original.total_tokens)) },
-  { id: 'actual', header: rightHeader(t('admin.dashboard.actual')), cell: ({ row }) => numberCell(`$${formatCost(row.original.actual_cost)}`, 'text-success') },
+  { id: 'actual', header: rightHeader(t('admin.dashboard.actual')), cell: ({ row }) => numberCell(`$${formatCost(row.original.actual_cost)}`, 'font-medium text-highlighted') },
   ...(props.showAccountCost
-    ? [{ id: 'account', header: rightHeader(t('admin.dashboard.accountCost')), cell: ({ row }: { row: { original: EndpointStat } }) => numberCell(`$${formatCost(row.original.account_cost ?? 0)}`, 'text-warning') }]
+    ? [{ id: 'account', header: rightHeader(t('admin.dashboard.accountCost')), cell: ({ row }: { row: { original: EndpointStat } }) => numberCell(`$${formatCost(row.original.account_cost ?? 0)}`, 'text-default') }]
     : []),
-  { id: 'standard', header: rightHeader(t('admin.dashboard.standard')), cell: ({ row }) => numberCell(`$${formatCost(row.original.cost)}`, 'text-dimmed') }
+  { id: 'standard', header: rightHeader(t('admin.dashboard.standard')), cell: ({ row }) => numberCell(`$${formatCost(row.original.cost)}`, 'text-muted') }
 ])
 
 const displayEndpointStats = computed(() => {
@@ -293,29 +329,7 @@ const doughnutOptions = computed(() => ({
   }
 }))
 
-const formatTokens = (value: number): string => {
-  if (value >= 1_000_000_000) {
-    return `${(value / 1_000_000_000).toFixed(2)}B`
-  } else if (value >= 1_000_000) {
-    return `${(value / 1_000_000).toFixed(2)}M`
-  } else if (value >= 1_000) {
-    return `${(value / 1_000).toFixed(2)}K`
-  }
-  return value.toLocaleString()
-}
-
 const formatNumber = (value: number): string => {
   return value.toLocaleString()
-}
-
-const formatCost = (value: number): string => {
-  if (value >= 1000) {
-    return (value / 1000).toFixed(2) + 'K'
-  } else if (value >= 1) {
-    return value.toFixed(2)
-  } else if (value >= 0.01) {
-    return value.toFixed(3)
-  }
-  return value.toFixed(4)
 }
 </script>

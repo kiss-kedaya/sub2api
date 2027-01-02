@@ -21,7 +21,7 @@
         :color="item.badgeColor || 'primary'"
         variant="subtle"
         size="xs"
-        class="ml-auto shrink-0 rounded-full tabular-nums"
+        class="ml-auto shrink-0 rounded-sm tabular-nums"
       >
         {{ item.badge }}
       </UBadge>
@@ -49,10 +49,11 @@ const hasDetails = computed(() =>
 
 const gridClass = computed(() => {
   if (hasDetails.value) {
-    if (props.items.length <= 3) return 'grid-cols-1 gap-2.5 sm:grid-cols-2 sm:gap-3 lg:grid-cols-3'
-    return 'grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4'
+    if (props.items.length <= 3 || props.items.length === 6) return 'grid-cols-1 gap-2 sm:grid-cols-2 sm:gap-3 lg:grid-cols-3'
+    return 'grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-4'
   }
-  return props.items.length > 4 ? 'grid-cols-2 gap-3 lg:grid-cols-5' : 'grid-cols-2 gap-3 lg:grid-cols-4'
+  if (props.items.length === 6) return 'grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-3 xl:grid-cols-6'
+  return props.items.length > 4 ? 'grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-5' : 'grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-4'
 })
 
 const baseRoot =
@@ -62,9 +63,9 @@ const linkUi = {
   // UPageCard's only focusable node is the zero-size stretched <a>, so keyboard focus
   // has to be painted on the card itself; Tab must land somewhere visible (#400).
   root: baseRoot,
-  container: 'flex-row lg:flex items-center gap-2.5 sm:gap-3 p-3 sm:p-3.5 min-w-0 w-full',
-  wrapper: 'flex-row items-center gap-2.5 sm:gap-3 min-w-0 flex-1 overflow-hidden',
-  leading: 'mb-0 inline-flex size-8 shrink-0 items-center justify-center rounded-lg bg-elevated/80 text-toned ring-1 ring-inset ring-default transition-colors group-hover:bg-accented/75 group-hover:text-highlighted',
+  container: 'flex-row lg:flex items-center gap-2 sm:gap-3 p-3 sm:p-4 min-w-0 w-full',
+  wrapper: 'flex-row items-center gap-2 sm:gap-3 min-w-0 flex-1 overflow-hidden',
+  leading: 'mb-0 inline-flex size-8 shrink-0 items-center justify-center rounded-lg bg-elevated/70 text-toned transition-colors group-hover:bg-accented/75 group-hover:text-highlighted',
   leadingIcon: 'size-4 text-current',
   body: 'min-w-0 flex-1 overflow-hidden',
   title: 'truncate text-sm font-medium text-highlighted',
@@ -74,7 +75,7 @@ const linkUi = {
 const primaryLinkUi = {
   ...linkUi,
   root: `${baseRoot} ring-primary/35 bg-primary/[0.06] hover:bg-primary/[0.1] hover:ring-primary/50`,
-  leading: 'mb-0 inline-flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/12 text-primary ring-1 ring-inset ring-primary/25',
+  leading: 'mb-0 inline-flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/12 text-primary',
   leadingIcon: 'size-4 text-primary',
 }
 

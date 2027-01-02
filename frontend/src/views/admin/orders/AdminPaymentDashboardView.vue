@@ -1,6 +1,6 @@
 <template>
   <AppLayout>
-    <div class="space-y-6">
+    <div class="flex min-w-0 flex-col gap-4 sm:gap-6">
       <AdminPageHeader :title="t('nav.paymentDashboard')">
         <template #actions>
           <UTabs
@@ -12,57 +12,82 @@
           />
           <UButton
             color="neutral"
-            variant="outline"
+            variant="ghost"
             icon="i-kubai-rotate-cw"
             square
+            class="justify-center max-sm:h-11 max-sm:w-11"
             :disabled="loading"
-            :ui="{ leadingIcon: loading ? 'animate-spin' : '' }"
+            :ui="{ leadingIcon: loading ? 'animate-spin motion-reduce:animate-none' : '' }"
             :title="t('common.refresh')"
             :aria-label="t('common.refresh')"
-            @click="loadDashboard()"
+            @click="() => loadDashboard()"
           />
         </template>
       </AdminPageHeader>
 
-      <div v-if="showInitialLoading" class="flex items-center justify-center py-12">
-        <LoadingSpinner />
+      <div
+        v-if="showInitialLoading"
+        class="flex flex-col gap-4 sm:gap-6"
+        role="status"
+        aria-busy="true"
+        :aria-label="t('common.loading')"
+      >
+        <div class="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4 lg:gap-px">
+          <div v-for="i in 4" :key="i" class="h-28 animate-pulse motion-reduce:animate-none rounded-xl bg-default p-4 ring-1 ring-default lg:rounded-none lg:first:rounded-l-lg lg:last:rounded-r-lg" />
+        </div>
+        <div class="h-64 animate-pulse motion-reduce:animate-none rounded-xl bg-default ring-1 ring-default" />
+        <div class="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-2">
+          <div v-for="i in 2" :key="i" class="h-56 animate-pulse motion-reduce:animate-none rounded-xl bg-default ring-1 ring-default" />
+        </div>
       </div>
       <template v-else-if="stats">
         <OrderStatsCards :stats="stats" />
         <DailyRevenueChart :data="stats.daily_series || []" :loading="showChartLoading" />
-        <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <UCard :ui="{ header: 'p-4 sm:px-6', body: 'p-4 sm:p-6' }">
+        <div class="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-2">
+          <UCard :ui="{ root: 'bg-default ring-default shadow-none rounded-xl dark:shadow-[inset_0_1px_0_rgb(255_255_255/0.035)]', header: 'px-4 py-4 sm:px-5', body: 'p-4 sm:p-5' }">
             <template #header>
               <p class="text-sm font-semibold text-highlighted">{{ t('payment.admin.paymentDistribution') }}</p>
             </template>
             <p v-if="!stats.payment_methods?.length" class="flex h-32 items-center justify-center text-sm text-muted">{{ t('payment.admin.noData') }}</p>
-            <ul v-else class="space-y-3">
-              <li v-for="method in stats.payment_methods" :key="method.type" class="flex items-center justify-between gap-3">
-                <span class="flex items-center gap-2 text-sm text-default">
-                  <span :class="['inline-block size-2.5 rounded-full', methodColor(method.type)]"></span>
-                  {{ t('payment.methods.' + method.type, method.type) }}
+            <ul v-else class="divide-y divide-default">
+              <li v-for="method in stats.payment_methods" :key="method.type" class="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                <span class="flex min-w-0 items-center gap-2 text-sm text-default">
+                  <span :class="['inline-block size-2 shrink-0 rounded-full', methodColor(method.type)]" aria-hidden="true"></span>
+                  <span class="truncate">{{ t('payment.methods.' + method.type, method.type) }}</span>
                 </span>
-                <span class="text-right">
+                <span class="shrink-0 text-right">
                   <span v-for="[currency, amount] in sortedAmounts(method.amount)" :key="currency" class="block text-sm font-medium tabular-nums text-highlighted">{{ formatMoney(currency, amount) }}</span>
-                  <span class="text-xs tabular-nums text-muted">({{ method.count }})</span>
+                  <span class="text-xs tabular-nums text-muted">{{ method.count }}</span>
                 </span>
               </li>
             </ul>
           </UCard>
-          <UCard :ui="{ header: 'p-4 sm:px-6', body: 'p-4 sm:p-6' }">
+          <UCard :ui="{ root: 'bg-default ring-default shadow-none rounded-xl dark:shadow-[inset_0_1px_0_rgb(255_255_255/0.035)]', header: 'px-4 py-4 sm:px-5', body: 'p-4 sm:p-5' }">
             <template #header>
               <p class="text-sm font-semibold text-highlighted">{{ t('payment.admin.topUsers') }}</p>
             </template>
             <p v-if="!hasTopUsers(stats.top_users)" class="flex h-32 items-center justify-center text-sm text-muted">{{ t('payment.admin.noData') }}</p>
-            <div v-else class="space-y-3">
+            <div v-else class="space-y-4">
               <div v-for="[currency, users] in sortedTopUsers(stats.top_users)" :key="currency" class="space-y-1">
-                <p class="text-xs font-medium text-muted">{{ currency }}</p>
-                <div v-for="(user, idx) in users" :key="user.user_id" class="flex items-center justify-between gap-3 py-1.5">
-                  <span class="flex min-w-0 items-center gap-3">
-                    <UBadge :color="idx === 0 ? 'primary' : 'neutral'" :variant="idx < 3 ? 'subtle' : 'outline'" size="sm" class="w-6 justify-center tabular-nums" :label="String(idx + 1)" />
-                    <span class="truncate text-sm text-default">{{ user.email }}</span>
-                  </span>
-                  <span class="text-sm font-medium tabular-nums text-highlighted">{{ formatMoney(currency, user.amount) }}</span>
+                <p class="pb-1 text-xs font-medium text-muted">{{ currency }}</p>
+                <div class="divide-y divide-default">
+                  <div v-for="(user, idx) in users" :key="user.user_id" class="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                    <span class="flex min-w-0 items-center gap-3">
+                      <UBadge
+                        v-if="idx < 3"
+                        :color="idx === 0 ? 'primary' : 'neutral'"
+                        variant="subtle"
+                        size="sm"
+                        class="w-6 shrink-0 justify-center rounded-sm tabular-nums"
+                        :label="String(idx + 1)"
+                      />
+                      <span v-else class="inline-flex w-6 shrink-0 items-center justify-center text-xs font-medium tabular-nums text-muted">
+                        {{ idx + 1 }}
+                      </span>
+                      <span class="truncate text-sm text-default">{{ user.email }}</span>
+                    </span>
+                    <span class="shrink-0 text-sm font-medium tabular-nums text-highlighted">{{ formatMoney(currency, user.amount) }}</span>
+                  </div>
                 </div>
               </div>
             </div>
@@ -82,7 +107,6 @@ import { extractI18nErrorMessage } from '@/utils/apiError'
 import type { CurrencyAmounts, DashboardStats, TopUserPaymentStats } from '@/types/payment'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
-import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import OrderStatsCards from '@/components/admin/payment/OrderStatsCards.vue'
 import DailyRevenueChart from '@/components/admin/payment/DailyRevenueChart.vue'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
@@ -116,9 +140,11 @@ const showChartLoading = useDelayedLoading(loading, {
 
 function methodColor(type: string): string {
   const c: Record<string, string> = {
-    alipay: 'bg-blue-500', wxpay: 'bg-green-500',
-    alipay_direct: 'bg-blue-400', wxpay_direct: 'bg-green-400',
-    stripe: 'bg-purple-500',
+    alipay: 'bg-(--ui-chart-1)',
+    alipay_direct: 'bg-(--ui-chart-5)',
+    wxpay: 'bg-(--ui-chart-2)',
+    wxpay_direct: 'bg-(--ui-chart-3)',
+    stripe: 'bg-(--ui-chart-4)',
   }
   return c[type] || 'bg-(--ui-text-dimmed)'
 }

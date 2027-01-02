@@ -34,10 +34,10 @@
           >
             <div class="mb-3 size-8 rounded-lg bg-elevated/80" />
             <div class="h-3 w-20 rounded bg-elevated/80" />
-            <div class="mt-2.5 h-7 w-28 rounded bg-elevated/80" />
+            <div class="mt-3 h-7 w-28 rounded bg-elevated/80" />
           </div>
         </div>
-        <div class="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
+        <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <div v-for="i in 4" :key="i" class="h-16 animate-pulse motion-reduce:animate-none rounded-xl bg-default ring-1 ring-default" />
         </div>
         <div class="h-72 animate-pulse motion-reduce:animate-none rounded-xl bg-default ring-1 ring-default" />
@@ -256,12 +256,12 @@
         </UPageGrid>
 
         <!-- Quick Management Command Grid -->
-        <section v-if="quickLinks.length" class="space-y-2.5" :aria-label="t('admin.dashboard.quickActions')" data-testid="admin-quick-actions">
+        <section v-if="quickLinks.length" class="space-y-3" :aria-label="t('admin.dashboard.quickActions')" data-testid="admin-quick-actions">
           <div class="flex flex-wrap items-baseline justify-between gap-2 px-0.5">
-            <h2 class="text-[11px] font-medium tracking-[0.04em] uppercase text-muted">
+            <h2 class="text-xs font-medium text-muted">
               {{ t('admin.dashboard.quickActions') }}
             </h2>
-            <span class="hidden text-xs text-dimmed sm:inline">
+            <span class="hidden text-xs text-muted sm:inline">
               {{ t('dashboard.adminWorkbench.quickHint') }}
             </span>
           </div>
@@ -282,25 +282,25 @@
                 <h2 class="text-sm font-semibold text-highlighted">
                   {{ t('admin.dashboard.upstreamBalance.title') }}
                 </h2>
-                <UBadge color="neutral" variant="subtle" size="xs" class="tabular-nums">
+                <span class="text-xs tabular-nums text-muted">
                   {{ t('admin.dashboard.upstreamBalance.withBalanceCount', { count: upstreamOverview.with_balance }) }}
-                </UBadge>
+                </span>
                 <UBadge
                   v-if="upstreamOverview.unique_wallets != null && upstreamOverview.unique_wallets > 0 && upstreamOverview.unique_wallets < upstreamOverview.with_balance"
                   color="primary"
                   variant="subtle"
                   size="xs"
-                  class="tabular-nums"
+                  class="rounded-sm tabular-nums"
                   data-testid="admin-dashboard-upstream-unique-badge"
                 >
                   {{ t('admin.dashboard.upstreamBalance.uniqueUpstreamsCount', { count: upstreamOverview.unique_wallets }) }}
                 </UBadge>
               </div>
-              <p class="mt-0.5 text-xs text-muted">
+              <p class="mt-1 text-xs text-muted">
                 {{ t('admin.dashboard.upstreamBalance.subtitle') }}
               </p>
             </div>
-            <div class="flex flex-wrap items-center gap-2">
+            <div class="flex flex-wrap items-center gap-1.5">
               <UButton
                 v-if="upstreamOverview.failed > 0 || upstreamOverview.open_alerts > 0 || upstreamOverview.rate_changes_24h > 0"
                 size="xs"
@@ -314,8 +314,8 @@
               </UButton>
               <UButton
                 size="xs"
-                color="primary"
-                variant="soft"
+                :color="(upstreamOverview.failed > 0 || upstreamOverview.open_alerts > 0 || upstreamOverview.rate_changes_24h > 0) ? 'neutral' : 'primary'"
+                variant="ghost"
                 trailing-icon="i-kubai-arrow-right"
                 :to="{ path: '/admin/accounts', query: { has_upstream_balance: '1' } }"
                 data-testid="admin-dashboard-upstream-accounts-btn"
@@ -325,7 +325,7 @@
               <UButton
                 size="xs"
                 color="neutral"
-                variant="outline"
+                variant="ghost"
                 trailing-icon="i-kubai-external-link"
                 to="/admin/accounts/upstream-ops"
                 data-testid="admin-dashboard-upstream-monitor-btn"
@@ -337,20 +337,20 @@
 
           <div
             v-if="upstreamOverview.currencies.length > 0"
-            class="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4"
+            class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4"
             data-testid="admin-dashboard-upstream-currencies"
           >
             <RouterLink
               v-for="item in upstreamOverview.currencies"
               :key="item.unit"
               :to="{ path: '/admin/accounts', query: { has_upstream_balance: '1' } }"
-              class="flex min-w-0 flex-col rounded-lg bg-elevated/60 px-3 py-2.5 ring-1 ring-inset ring-default transition-colors hover:bg-elevated"
+              class="flex min-w-0 flex-col rounded-lg border border-default/80 bg-muted/40 px-3 py-3 transition-colors hover:bg-muted/75"
             >
-              <span class="text-[11px] font-medium uppercase tracking-wide text-muted">{{ item.unit || 'USD' }}</span>
-              <span class="mt-0.5 text-base font-semibold tabular-nums text-highlighted">
+              <span class="text-[11px] font-medium uppercase tracking-[0.04em] text-muted">{{ item.unit || 'USD' }}</span>
+              <span class="mt-1 text-xl font-semibold tracking-tight tabular-nums text-highlighted break-words">
                 {{ formatUpstreamCurrency(item.unit, item.total) }}
               </span>
-              <span class="mt-0.5 text-[11px] tabular-nums text-muted">
+              <span class="mt-1 text-xs tabular-nums text-muted">
                 {{ item.unique_wallets != null && item.unique_wallets > 0 && item.unique_wallets < item.accounts
                   ? t('admin.dashboard.upstreamBalance.dedupedBalanceCount', { upstreams: item.unique_wallets, accounts: item.accounts })
                   : t('admin.dashboard.upstreamBalance.withBalanceCount', { count: item.accounts }) }}
@@ -361,11 +361,11 @@
             {{ t('admin.dashboard.upstreamBalance.noBalanceData') }}
           </p>
 
-          <div class="mt-3 flex flex-wrap items-center gap-1.5">
-            <UBadge color="success" variant="subtle" size="xs" class="tabular-nums">
+          <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-default/70 pt-3">
+            <span class="text-xs font-medium tabular-nums text-muted">
               {{ t('admin.dashboard.upstreamBalance.healthyCount', { count: upstreamOverview.healthy }) }}
-            </UBadge>
-            <UBadge v-if="upstreamOverview.stale > 0" color="warning" variant="subtle" size="xs" class="tabular-nums">
+            </span>
+            <UBadge v-if="upstreamOverview.stale > 0" color="warning" variant="subtle" size="xs" class="rounded-sm tabular-nums">
               {{ t('admin.dashboard.upstreamBalance.staleCount', { count: upstreamOverview.stale }) }}
             </UBadge>
             <RouterLink
@@ -373,7 +373,7 @@
               :to="{ path: '/admin/accounts', query: { status: 'rate_probe_failed' } }"
               class="inline-flex"
             >
-              <UBadge color="error" variant="subtle" size="xs" class="tabular-nums">
+              <UBadge color="error" variant="subtle" size="xs" class="rounded-sm tabular-nums">
                 {{ t('admin.dashboard.upstreamBalance.failedCount', { count: upstreamOverview.failed }) }}
               </UBadge>
             </RouterLink>
@@ -382,7 +382,7 @@
               to="/admin/accounts/upstream-ops"
               class="inline-flex"
             >
-              <UBadge color="error" variant="subtle" size="xs" class="tabular-nums">
+              <UBadge color="error" variant="subtle" size="xs" class="rounded-sm tabular-nums">
                 {{ t('admin.dashboard.upstreamBalance.openAlertsCount', { count: upstreamOverview.open_alerts }) }}
               </UBadge>
             </RouterLink>
@@ -391,7 +391,7 @@
               to="/admin/accounts/upstream-ops"
               class="inline-flex"
             >
-              <UBadge color="warning" variant="subtle" size="xs" class="tabular-nums">
+              <UBadge color="warning" variant="subtle" size="xs" class="rounded-sm tabular-nums">
                 {{ t('admin.dashboard.upstreamBalance.rateChanges24h', { count: upstreamOverview.rate_changes_24h }) }}
               </UBadge>
             </RouterLink>
@@ -407,7 +407,7 @@
           <template #subtitle>
             <span class="tabular-nums">{{ formattedSelectedRange }}</span>
           </template>
-          <div class="admin-chart-body px-2 pb-2 pt-4 sm:px-4">
+          <div class="admin-chart-body px-3 pb-4 pt-4 sm:px-5">
             <p v-if="chartsError" role="alert" class="py-12 text-center text-sm text-muted">
               {{ t('admin.dashboard.failedToLoad') }}
             </p>
@@ -440,14 +440,14 @@
           <template #subtitle>
             <span class="tabular-nums">{{ formattedSelectedRange }}</span>
           </template>
-          <div class="px-3 pb-4 pt-3 sm:px-5">
+          <div class="px-3 pb-4 pt-4 sm:px-5">
             <div v-if="showUserTrendLoading" class="h-64 w-full animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default sm:h-72" role="status" :aria-label="t('common.loading')"></div>
             <p v-else-if="userTrendError" role="alert" class="flex h-64 items-center justify-center text-sm text-muted sm:h-72">
               {{ t('admin.dashboard.failedToLoad') }}
             </p>
             <template v-else-if="userTrendChartData">
               <div
-                class="mb-3 flex flex-wrap items-center gap-1.5"
+                class="admin-user-trend-legend mb-3 flex flex-nowrap items-center gap-1 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0"
                 data-testid="admin-user-trend-legend"
                 @mouseleave="hoveredUserTrendId = null"
               >
@@ -457,12 +457,12 @@
                   type="button"
                   :aria-pressed="!hiddenUserTrendIds.has(series.userId)"
                   :title="`${series.name}: ${formatTokens(series.totalTokens)}`"
-                  class="inline-flex max-w-[10.5rem] items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+                  class="inline-flex shrink-0 max-w-[10.5rem] items-center gap-1.5 rounded-md border border-transparent px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
                   :class="hiddenUserTrendIds.has(series.userId)
-                    ? 'border-transparent bg-elevated/40 text-dimmed line-through opacity-55'
+                    ? 'text-dimmed line-through opacity-55'
                     : hoveredUserTrendId === series.userId
-                      ? 'border-accented bg-elevated text-highlighted'
-                      : 'border-default/80 bg-default text-toned [@media(hover:hover)_and_(pointer:fine)]:hover:border-accented [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted'"
+                      ? 'bg-elevated text-highlighted'
+                      : 'text-toned [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated/70 [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted'"
                   @mouseenter="hoveredUserTrendId = series.userId"
                   @focus="hoveredUserTrendId = series.userId"
                   @blur="hoveredUserTrendId = null"
@@ -1423,5 +1423,17 @@ onMounted(() => {
 
 .admin-model-card :deep(.max-h-56) {
   max-height: 300px;
+}
+
+@media (max-width: 639px) {
+  .admin-user-trend-legend {
+    padding-inline-end: 1.5rem;
+    scrollbar-width: none;
+    mask-image: linear-gradient(to right, black calc(100% - 24px), transparent);
+  }
+
+  .admin-user-trend-legend::-webkit-scrollbar {
+    display: none;
+  }
 }
 </style>
