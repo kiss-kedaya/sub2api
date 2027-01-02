@@ -16,23 +16,22 @@
   </div>
   <UCard
     v-else
-    class="rounded-2xl shadow-xs dark:shadow-none"
-    :ui="{ root: 'rounded-2xl', header: 'px-5 py-3.5 sm:px-6', body: 'p-5 sm:p-6' }"
+    :ui="chartCardUi"
   >
     <template #header>
       <h3 :class="['text-xs font-medium text-muted', { uppercase: isEnglishLocale }]">
         {{ t('admin.dashboard.tokenUsageTrend') }}
       </h3>
     </template>
-    <div v-if="loading" class="flex h-48 items-center justify-center">
+    <div v-if="loading" class="flex h-52 items-center justify-center sm:h-56">
       <LoadingSpinner />
     </div>
-    <div v-else-if="trendData.length > 0 && chartData" class="h-48">
+    <div v-else-if="trendData.length > 0 && chartData" class="h-52 sm:h-56">
       <Line :data="chartData" :options="lineOptions" />
     </div>
     <div
       v-else
-      class="flex h-48 items-center justify-center text-sm text-muted"
+      class="flex h-52 items-center justify-center text-sm text-muted sm:h-56"
       :role="error ? 'alert' : undefined"
     >
       {{ t(error ? 'admin.dashboard.failedToLoad' : 'admin.dashboard.noDataAvailable') }}
@@ -56,6 +55,7 @@ import {
 } from 'chart.js'
 import { Line } from 'vue-chartjs'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
+import { chartCardUi } from '@/components/dashboard/dashboardUi'
 import { calculateCacheHitRate } from '@/utils/formatters'
 import {
   chartTooltipStyle,
@@ -138,7 +138,7 @@ const chartData = computed(() => {
         label: t('usage.legendInput'),
         data: props.trendData.map((d) => d.input_tokens),
         borderColor: chartColors.value.input,
-        backgroundColor: makeAreaGradient(chartColors.value.input, 0.14, 0.03),
+        backgroundColor: makeAreaGradient(chartColors.value.input, 0.10, 0.02),
         borderWidth: 2,
         pointRadius,
         pointHoverRadius: 4,
@@ -154,7 +154,7 @@ const chartData = computed(() => {
         label: t('usage.legendOutput'),
         data: props.trendData.map((d) => d.output_tokens),
         borderColor: chartColors.value.output,
-        backgroundColor: makeAreaGradient(chartColors.value.output, 0.12, 0.02),
+        backgroundColor: chartColors.value.output,
         borderWidth: 2,
         pointRadius,
         pointHoverRadius: 4,
@@ -162,7 +162,7 @@ const chartData = computed(() => {
         pointBackgroundColor: chartColors.value.output,
         pointHoverBorderColor: surface,
         pointHoverBorderWidth: 2,
-        fill: true,
+        fill: false,
         tension: 0.35,
         cubicInterpolationMode: 'monotone' as const
       },

@@ -1340,23 +1340,21 @@ onBeforeUnmount(() => {
   padding-inline: 0.75rem;
 }
 
-/* Search button: elevated tactile pill matching the balance card & active rail pills. */
+/* Search button: quiet hairline surface pill that stays distinct on the tinted rail without competing with primary CTAs. */
 html:not(.dark) .console-sidebar .console-search-trigger,
 html:not(.dark) .console-sidebar-drawer .console-search-trigger {
-  background-color: #ffffff;
+  background-color: var(--ui-bg);
   color: var(--ui-text-muted);
-  box-shadow:
-    inset 0 0 0 1px color-mix(in oklab, var(--ui-border-accented) 78%, var(--ui-border)),
-    0 1px 2px rgb(15 23 42 / 0.04);
+  box-shadow: inset 0 0 0 1px var(--ui-border);
 }
 
 html.dark .console-sidebar .console-search-trigger,
 html.dark .console-sidebar-drawer .console-search-trigger {
-  background-color: #141416;
+  background-color: var(--ui-bg);
   color: var(--ui-text-muted);
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 0.04),
-    inset 0 0 0 1px #27272b;
+    inset 0 0 0 1px var(--ui-border);
 }
 
 .console-sidebar .console-search-trigger--collapsed {
@@ -1383,8 +1381,8 @@ html.dark .console-sidebar-drawer .console-search-trigger kbd {
   min-width: 1.25rem;
   height: 1.25rem;
   padding-inline: 0.3125rem;
-  background-color: #1e1e21;
-  color: #a1a1aa;
+  background-color: var(--ui-bg-elevated);
+  color: var(--ui-text-muted);
   font-size: 0.625rem;
   font-weight: 600;
   letter-spacing: 0.02em;
@@ -1394,44 +1392,38 @@ html.dark .console-sidebar-drawer .console-search-trigger kbd {
 @media (hover: hover) and (pointer: fine) {
   html:not(.dark) .console-sidebar .console-search-trigger:hover,
   html:not(.dark) .console-sidebar-drawer .console-search-trigger:hover {
-    background-color: #ffffff;
+    background-color: var(--ui-bg);
     color: var(--ui-text);
-    box-shadow:
-      inset 0 0 0 1px var(--ui-border-accented),
-      0 1px 3px rgb(15 23 42 / 0.07);
+    box-shadow: inset 0 0 0 1px var(--ui-border-accented);
   }
 
   html.dark .console-sidebar .console-search-trigger:hover,
   html.dark .console-sidebar-drawer .console-search-trigger:hover {
-    background-color: #19191d;
+    background-color: var(--ui-bg-muted);
     color: var(--ui-text);
     box-shadow:
       inset 0 1px 0 rgb(255 255 255 / 0.06),
-      inset 0 0 0 1px #36363c;
+      inset 0 0 0 1px var(--ui-border-accented);
   }
 }
 
-/* Balance card & quick CTAs: architectural depth & crisp hierarchy in both themes. */
+/* Balance card & quick CTAs: hairline hierarchy so the single primary Recharge CTA leads cleanly. */
 .sidebar-balance-wrap {
   padding-top: 0;
 }
 
 html:not(.dark) .console-sidebar .sidebar-balance-card,
 html:not(.dark) .console-sidebar-drawer .sidebar-balance-card {
-  background-color: #ffffff;
-  border-color: color-mix(in oklab, var(--ui-border-accented) 78%, var(--ui-border));
-  box-shadow:
-    0 1px 2px rgb(15 23 42 / 0.045),
-    0 4px 10px -6px rgb(15 23 42 / 0.06);
+  background-color: var(--ui-bg);
+  border-color: var(--ui-border);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.04);
 }
 
 html.dark .console-sidebar .sidebar-balance-card,
 html.dark .console-sidebar-drawer .sidebar-balance-card {
-  background-color: #141416;
-  border-color: #27272b;
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.05),
-    0 2px 8px -4px rgb(0 0 0 / 0.52);
+  background-color: var(--ui-bg);
+  border-color: var(--ui-border);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05);
 }
 
 html:not(.dark) .console-sidebar .sidebar-balance-card--active,
@@ -1441,7 +1433,7 @@ html:not(.dark) .console-sidebar-drawer .sidebar-balance-card--active {
 
 html.dark .console-sidebar .sidebar-balance-card--active,
 html.dark .console-sidebar-drawer .sidebar-balance-card--active {
-  border-color: color-mix(in oklab, var(--ui-primary) 48%, #343438);
+  border-color: color-mix(in oklab, var(--ui-primary) 48%, var(--ui-border-accented));
 }
 
 html:not(.dark) .console-sidebar .sidebar-cta-primary,
@@ -1461,43 +1453,41 @@ html.dark .console-sidebar-drawer .sidebar-cta-primary {
 html:not(.dark) .console-sidebar .sidebar-cta-secondary,
 html:not(.dark) .console-sidebar-drawer .sidebar-cta-secondary,
 html:not(.dark) .console-sidebar .sidebar-mini-wallet {
-  background-color: #ffffff;
-  border-color: color-mix(in oklab, var(--ui-border-accented) 78%, var(--ui-border));
-  box-shadow: 0 1px 2px rgb(15 23 42 / 0.04);
+  background-color: var(--ui-bg);
+  border-color: var(--ui-border);
+  box-shadow: none;
 }
 
 html.dark .console-sidebar .sidebar-cta-secondary,
 html.dark .console-sidebar-drawer .sidebar-cta-secondary,
 html.dark .console-sidebar .sidebar-mini-wallet {
-  background-color: #18181b;
-  border-color: #2c2c31;
+  background-color: var(--ui-bg-muted);
+  border-color: var(--ui-border);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.045);
 }
 
 html:not(.dark) .console-sidebar .sidebar-cta-secondary--active,
 html:not(.dark) .console-sidebar-drawer .sidebar-cta-secondary--active {
   border-color: color-mix(in oklab, var(--ui-primary) 42%, var(--ui-border-accented));
-  box-shadow:
-    0 1px 3px rgb(15 23 42 / 0.08),
-    0 0 0 1px color-mix(in oklab, var(--ui-border-accented) 85%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--ui-border-accented) 85%, transparent);
 }
 
 html.dark .console-sidebar .sidebar-cta-secondary--active,
 html.dark .console-sidebar-drawer .sidebar-cta-secondary--active {
   background-color: var(--ui-bg-elevated);
-  border-color: #3a3a40;
+  border-color: var(--ui-border-accented);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.065);
 }
 
 @media (hover: hover) and (pointer: fine) {
   html:not(.dark) .console-sidebar .sidebar-balance-link:hover,
   html:not(.dark) .console-sidebar-drawer .sidebar-balance-link:hover {
-    background-color: color-mix(in oklab, var(--ui-bg-elevated) 55%, #ffffff);
+    background-color: color-mix(in oklab, var(--ui-bg-elevated) 55%, var(--ui-bg));
   }
 
   html.dark .console-sidebar .sidebar-balance-link:hover,
   html.dark .console-sidebar-drawer .sidebar-balance-link:hover {
-    background-color: #19191d;
+    background-color: var(--ui-bg-muted);
   }
 
   .console-sidebar .sidebar-cta-primary:hover,
@@ -1508,7 +1498,7 @@ html.dark .console-sidebar-drawer .sidebar-cta-secondary--active {
   html:not(.dark) .console-sidebar .sidebar-cta-secondary:hover,
   html:not(.dark) .console-sidebar-drawer .sidebar-cta-secondary:hover,
   html:not(.dark) .console-sidebar .sidebar-mini-wallet:hover {
-    background-color: color-mix(in oklab, var(--ui-bg-elevated) 72%, #ffffff);
+    background-color: color-mix(in oklab, var(--ui-bg-elevated) 72%, var(--ui-bg));
     border-color: var(--ui-border-accented);
     color: var(--ui-text-highlighted);
   }
@@ -1516,8 +1506,8 @@ html.dark .console-sidebar-drawer .sidebar-cta-secondary--active {
   html.dark .console-sidebar .sidebar-cta-secondary:hover,
   html.dark .console-sidebar-drawer .sidebar-cta-secondary:hover,
   html.dark .console-sidebar .sidebar-mini-wallet:hover {
-    background-color: #212126;
-    border-color: #3a3a40;
+    background-color: var(--ui-bg-elevated);
+    border-color: var(--ui-border-accented);
     color: var(--ui-text-highlighted);
   }
 }
@@ -1606,11 +1596,11 @@ html.dark .console-sidebar-drawer .sidebar-cta-secondary--active {
 
 /* Section headers read as quiet labels, never as links. */
 .sidebar-section-label {
-  padding-top: 14px;
+  padding-top: 16px;
   color: var(--ui-text-muted);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
 }
 
 .sidebar-nav [data-slot='list'] > [data-slot='item']:first-child .sidebar-section-label {

@@ -7,11 +7,16 @@
     :aria-busy="loading"
   >
     <template #actions>
-      <span class="signal-model-period text-xs text-muted tabular-nums break-words">{{ startDate }} / {{ endDate }}</span>
+      <span class="signal-model-period text-xs text-muted tabular-nums break-words">{{ startDate }} – {{ endDate }}</span>
     </template>
-    <div class="p-4 sm:p-6">
+    <div class="p-4 sm:p-5">
       <div v-if="loading" class="signal-model-state"><LoadingSpinner size="sm" /></div>
-      <p v-else-if="error" class="signal-model-state">{{ t('dashboard.chartsFailed') }}</p>
+      <div v-else-if="error" role="alert" class="signal-model-state">
+        <span class="inline-flex items-center gap-1.5 text-error">
+          <UIcon name="i-kubai-circle-alert" class="size-4 shrink-0" aria-hidden="true" />
+          <span>{{ t('dashboard.chartsFailed') }}</span>
+        </span>
+      </div>
       <div v-else-if="modelData" class="flex flex-col items-center gap-6 sm:flex-row sm:items-start">
         <div class="relative size-44 shrink-0">
           <Doughnut :data="modelData" :options="options" />
@@ -19,10 +24,10 @@
             class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-5 text-center"
             data-testid="user-models-donut-center"
           >
-            <span class="max-w-full truncate text-base font-semibold tracking-tight text-highlighted tabular-nums">
+            <span class="max-w-full truncate text-lg font-semibold leading-tight tracking-tight text-highlighted tabular-nums">
               {{ formatTokensK(totalTokens) }}
             </span>
-            <span class="mt-0.5 max-w-full truncate text-[10px] font-medium text-muted">
+            <span class="mt-0.5 max-w-full truncate text-[11px] font-medium text-muted">
               {{ t('dashboard.tokens') }}
             </span>
           </div>
@@ -36,7 +41,22 @@
           <template #model-cell="{ row }">
             <span class="flex min-w-0 items-center gap-2">
               <span class="size-2 shrink-0 rounded-full" :style="{ background: row.original.color }" />
-              <span class="truncate text-highlighted" :title="row.original.model">{{ row.original.model }}</span>
+              <HelpTooltip
+                trigger="auto"
+                :content="row.original.model"
+                width-class="w-max max-w-[calc(100vw-2rem)]"
+                class="!ml-0 min-w-0"
+              >
+                <template #trigger>
+                  <button
+                    type="button"
+                    class="block max-w-[140px] truncate rounded-sm text-left font-medium text-highlighted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary sm:max-w-[220px] lg:max-w-[280px]"
+                    :title="row.original.model"
+                  >
+                    {{ row.original.model }}
+                  </button>
+                </template>
+              </HelpTooltip>
             </span>
           </template>
           <template #tokens-header><div class="text-right">{{ t('dashboard.tokens') }}</div></template>
@@ -56,6 +76,7 @@ import { useI18n } from 'vue-i18n'
 import { Chart as ChartJS, ArcElement, Tooltip, type ChartOptions } from 'chart.js'
 import { Doughnut } from 'vue-chartjs'
 import type { TableColumn } from '@nuxt/ui'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import DashboardChartCard from '@/components/dashboard/DashboardChartCard.vue'
 import { compactTableUi } from '@/components/dashboard/dashboardUi'

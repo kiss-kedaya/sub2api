@@ -258,7 +258,7 @@
         />
       </section>
       <section
-        v-else-if="loading"
+        v-else-if="showMetricsSkeleton"
         class="signal-channel-metrics grid grid-cols-2 gap-3 rounded-lg sm:grid-cols-3"
         :class="showThroughput ? 'xl:grid-cols-5' : 'xl:grid-cols-4'"
         aria-hidden="true"
@@ -269,6 +269,11 @@
           class="h-24 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none"
         />
       </section>
+      <div
+        v-else-if="loading"
+        class="min-h-24"
+        aria-hidden="true"
+      />
 
       <div class="relative min-h-[320px]">
         <MonitorTrendChart
@@ -315,11 +320,11 @@
               <thead>
                 <tr>
                   <th>{{ t('channelMonitorV2.table.platformModel') }}</th>
-                  <th>{{ t('channelMonitorV2.metrics.successRate') }}</th>
-                  <th>{{ t('channelMonitorV2.metrics.ttftP50') }}</th>
-                  <th v-if="showThroughput">{{ t('channelMonitorV2.metrics.tps') }}</th>
-                  <th>{{ t('channelMonitorV2.metrics.cacheRate') }}</th>
-                  <th v-if="showThroughput">{{ t('channelMonitorV2.metrics.rpm') }}</th>
+                  <th class="text-right">{{ t('channelMonitorV2.metrics.successRate') }}</th>
+                  <th class="text-right">{{ t('channelMonitorV2.metrics.ttftP50') }}</th>
+                  <th v-if="showThroughput" class="text-right">{{ t('channelMonitorV2.metrics.tps') }}</th>
+                  <th class="text-right">{{ t('channelMonitorV2.metrics.cacheRate') }}</th>
+                  <th v-if="showThroughput" class="text-right">{{ t('channelMonitorV2.metrics.rpm') }}</th>
                 </tr>
               </thead>
               <tbody>
@@ -343,17 +348,17 @@
                       </div>
                     </div>
                   </td>
-                  <td class="tabular-nums">
+                  <td class="text-right tabular-nums">
                     <span class="block">{{ successRateDisplay(row.metrics) }}</span>
                     <small class="text-xs text-dimmed">{{ t('channelMonitorV2.metrics.errorRateValue', { value: errorRateDisplay(row.metrics) }) }}</small>
                   </td>
-                  <td class="tabular-nums">
+                  <td class="text-right tabular-nums">
                     <span class="block">{{ formatMs(row.metrics.ttft.p50_ms) }}</span>
                     <small class="text-xs text-dimmed">{{ latencyDetail(row.metrics.ttft) }}</small>
                   </td>
-                  <td v-if="showThroughput" class="tabular-nums" :title="exactTps(row.metrics.tpm)">{{ formatTps(row.metrics.tpm) }}</td>
-                  <td class="tabular-nums">{{ cacheRateDisplay(row.metrics) }}</td>
-                  <td v-if="showThroughput" class="tabular-nums">{{ formatRate(row.metrics.rpm) }}</td>
+                  <td v-if="showThroughput" class="text-right tabular-nums" :title="exactTps(row.metrics.tpm)">{{ formatTps(row.metrics.tpm) }}</td>
+                  <td class="text-right tabular-nums">{{ cacheRateDisplay(row.metrics) }}</td>
+                  <td v-if="showThroughput" class="text-right tabular-nums">{{ formatRate(row.metrics.rpm) }}</td>
                 </tr>
               </tbody>
             </table>
@@ -417,11 +422,11 @@
                 <tr>
                   <th class="w-16">{{ t('channelMonitorV2.table.rank') }}</th>
                   <th>{{ t('channelMonitorV2.table.user') }}</th>
-                  <th>{{ t('channelMonitorV2.metrics.successRate') }}</th>
-                  <th>{{ t('channelMonitorV2.metrics.ttftP50') }}</th>
-                  <th v-if="showThroughput">{{ t('channelMonitorV2.metrics.tps') }}</th>
-                  <th>{{ t('channelMonitorV2.metrics.cacheRate') }}</th>
-                  <th v-if="showThroughput">{{ t('channelMonitorV2.metrics.rpm') }}</th>
+                  <th class="text-right">{{ t('channelMonitorV2.metrics.successRate') }}</th>
+                  <th class="text-right">{{ t('channelMonitorV2.metrics.ttftP50') }}</th>
+                  <th v-if="showThroughput" class="text-right">{{ t('channelMonitorV2.metrics.tps') }}</th>
+                  <th class="text-right">{{ t('channelMonitorV2.metrics.cacheRate') }}</th>
+                  <th v-if="showThroughput" class="text-right">{{ t('channelMonitorV2.metrics.rpm') }}</th>
                 </tr>
               </thead>
               <tbody>
@@ -445,17 +450,17 @@
                       >{{ t('channelMonitorV2.currentUser') }}</span>
                     </strong>
                   </td>
-                  <td class="tabular-nums">
+                  <td class="text-right tabular-nums">
                     <span class="block">{{ successRateDisplay(row.metrics) }}</span>
                     <small class="text-xs text-dimmed">{{ t('channelMonitorV2.metrics.errorRateValue', { value: errorRateDisplay(row.metrics) }) }}</small>
                   </td>
-                  <td class="tabular-nums">
+                  <td class="text-right tabular-nums">
                     <span class="block">{{ formatMs(row.metrics.ttft.p50_ms) }}</span>
                     <small class="text-xs text-dimmed">{{ latencyDetail(row.metrics.ttft) }}</small>
                   </td>
-                  <td v-if="showThroughput" class="tabular-nums" :title="exactTps(row.metrics.tpm)">{{ formatTps(row.metrics.tpm) }}</td>
-                  <td class="tabular-nums">{{ cacheRateDisplay(row.metrics) }}</td>
-                  <td v-if="showThroughput" class="tabular-nums">{{ formatRate(row.metrics.rpm) }}</td>
+                  <td v-if="showThroughput" class="text-right tabular-nums" :title="exactTps(row.metrics.tpm)">{{ formatTps(row.metrics.tpm) }}</td>
+                  <td class="text-right tabular-nums">{{ cacheRateDisplay(row.metrics) }}</td>
+                  <td v-if="showThroughput" class="text-right tabular-nums">{{ formatRate(row.metrics.rpm) }}</td>
                 </tr>
               </tbody>
             </table>
@@ -500,6 +505,7 @@ import MonitorRankBadge from '@/features/channel-monitor-v2/MonitorRankBadge.vue
 import MonitorTrendChart from '@/features/channel-monitor-v2/MonitorTrendChart.vue'
 import RelayPulseMatrix from '@/features/channel-monitor-v2/RelayPulseMatrix.vue'
 import { useAppStore } from '@/stores/app'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import * as api from '@/api/channelMonitorV2'
 import type {
@@ -615,6 +621,10 @@ const modelRows = ref<MonitorModelRow[]>([])
 const errorRows = ref<MonitorErrorRow[]>([])
 const userRows = ref<MonitorUserRow[]>([])
 const loading = ref(false)
+const showMetricsSkeleton = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => snapshot.value !== null,
+})
 const tabLoading = ref(false)
 const refreshing = ref(false)
 const expandedErrors = ref(new Set<string>())
@@ -1034,6 +1044,9 @@ defineExpose({
 </script>
 
 <style scoped>
+.monitor-table th.text-right {
+  text-align: right;
+}
 .status-dot {
   display: inline-block;
   height: 0.5rem;

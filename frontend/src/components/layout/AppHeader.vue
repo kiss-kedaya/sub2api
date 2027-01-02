@@ -112,7 +112,7 @@
             data-testid="header-subsite-bonus"
           >
             <span class="text-muted">{{ balanceSubsiteBonusText }}</span>
-            <span class="font-semibold text-emerald-600 dark:text-emerald-400">
+            <span class="font-semibold text-(--app-amount-positive)">
               {{ formatHeaderMoney(subsiteBonusBalance) }}
             </span>
           </div>
@@ -220,14 +220,14 @@ const headerRechargeLinks = computed(() => {
       to: '/deposit',
       label: t('common.quickRecharge.usdt'),
       icon: 'i-kubai-wallet',
-      iconClass: 'text-emerald-600 dark:text-emerald-400',
+      iconClass: 'text-toned',
     })
   }
   links.push({
     to: '/redeem',
     label: t('common.quickRecharge.redeemCode'),
     icon: 'i-kubai-gift',
-    iconClass: 'text-violet-600 dark:text-violet-400',
+    iconClass: 'text-toned',
   })
   links.push({
     to: '/billing',
@@ -516,10 +516,16 @@ function formatHeaderMoney(value: number) {
   min-height: 32px;
   padding: 0 10px;
   border-radius: calc(var(--ui-radius) * 1.5);
-  box-shadow: inset 0 0 0 1px var(--ui-border-accented);
+  box-shadow: inset 0 0 0 1px var(--ui-border);
   font-size: 14px;
   font-variant-numeric: tabular-nums;
   cursor: default;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .console-navbar .header-balance:hover {
+    box-shadow: inset 0 0 0 1px var(--ui-border-accented);
+  }
 }
 
 .console-navbar .header-balance:focus-visible {

@@ -1,8 +1,8 @@
 <template>
   <UCard
     data-testid="usage-spend-hero"
-    class="usage-spend-hero rounded-2xl shadow-xs dark:shadow-none"
-    :ui="{ root: 'overflow-visible rounded-2xl', body: 'p-5 sm:p-6' }"
+    class="usage-spend-hero"
+    :ui="heroCardUi"
     :aria-busy="isRefreshing || undefined"
   >
     <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -10,7 +10,7 @@
         <p class="text-xs font-medium text-muted">{{ t('usage.totalCost') }}</p>
         <p
           data-testid="usage-hero-total-cost"
-          class="mt-1 text-2xl font-bold tracking-tight text-highlighted tabular-nums sm:text-[30px] sm:leading-9"
+          class="mt-1 text-2xl font-semibold tracking-[-0.025em] text-highlighted tabular-nums sm:text-[30px] sm:leading-9"
         >
           <span
             v-if="statsPending"
@@ -19,7 +19,7 @@
           />
           <template v-else>${{ formattedTotalCost }}</template>
         </p>
-        <p v-if="dateRangeLabel" class="mt-1 text-xs text-dimmed tabular-nums">
+        <p v-if="dateRangeLabel" class="mt-1 text-xs text-muted tabular-nums">
           {{ dateRangeLabel }}
         </p>
       </div>
@@ -50,12 +50,12 @@
       <div class="grid grid-cols-2 gap-3 lg:grid-cols-1 lg:gap-3">
         <div
           data-testid="usage-hero-total-tokens"
-          class="flex min-w-0 flex-col justify-between rounded-xl border border-muted/70 bg-muted/40 p-4 dark:bg-elevated/40"
+          class="flex min-w-0 flex-col justify-between rounded-lg bg-elevated/50 p-4 dark:bg-elevated/40"
         >
           <div class="min-w-0">
             <p class="truncate text-xs font-medium text-muted">{{ t('usage.totalTokens') }}</p>
             <p
-              class="mt-1 truncate text-base font-bold tracking-tight text-highlighted tabular-nums sm:text-xl"
+              class="mt-1 truncate text-base font-semibold tracking-tight text-highlighted tabular-nums sm:text-xl"
               :title="stats ? (stats.total_tokens || 0).toLocaleString() : undefined"
             >
               <span
@@ -93,12 +93,12 @@
 
         <div
           data-testid="usage-hero-total-requests"
-          class="flex min-w-0 flex-col justify-between rounded-xl border border-muted/70 bg-muted/40 p-4 dark:bg-elevated/40"
+          class="flex min-w-0 flex-col justify-between rounded-lg bg-elevated/50 p-4 dark:bg-elevated/40"
         >
           <div class="min-w-0">
             <p class="truncate text-xs font-medium text-muted">{{ t('usage.totalRequests') }}</p>
             <p
-              class="mt-1 truncate text-base font-bold tracking-tight text-highlighted tabular-nums sm:text-xl"
+              class="mt-1 truncate text-base font-semibold tracking-tight text-highlighted tabular-nums sm:text-xl"
               :title="stats ? (stats.total_requests || 0).toLocaleString() : undefined"
             >
               <span
@@ -151,11 +151,24 @@ import {
 } from 'chart.js'
 import { Bar } from 'vue-chartjs'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
-import { chartTooltipStyle, useChartTheme } from './chartTheme'
+import { chartCardUi } from '@/components/dashboard/dashboardUi'
+import {
+  chartTooltipStyle,
+  createCompactTimeTickCallback,
+  formatChartTokens,
+  isDarkHexSurface,
+  shiftHexLuminance,
+  useChartTheme
+} from './chartTheme'
 import type { AdminUsageStatsResponse } from '@/api/admin/usage'
 import type { TrendDataPoint, UsageStatsResponse } from '@/types'
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, Title, Tooltip)
+
+const heroCardUi = {
+  root: chartCardUi.root,
+  body: 'p-5 sm:p-6',
+}
 
 const props = withDefaults(defineProps<{
   stats: (AdminUsageStatsResponse | UsageStatsResponse) | null
@@ -184,13 +197,12 @@ const statsPending = computed(() => props.statsLoading && !props.stats)
 const isRefreshing = computed(() => (props.statsLoading && !!props.stats) || (props.trendLoading && props.trendData.length > 0))
 const hasTrendBars = computed(() => props.trendData.length > 0)
 
-const isDarkTheme = computed(() => {
-  void theme.value
-  return typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
-})
-
 const barColor = computed(() => theme.value.primary)
-const barHoverColor = computed(() => (isDarkTheme.value ? '#93c5fd' : '#1d4ed8'))
+const barHoverColor = computed(() =>
+  isDarkHexSurface(theme.value.surface)
+    ? shiftHexLuminance(barColor.value, 0.22)
+    : shiftHexLuminance(barColor.value, -0.18),
+)
 const tokenSparkColor = computed(() => theme.value.input)
 const requestSparkColor = computed(() => theme.value.output)
 
@@ -218,21 +230,17 @@ const formattedTotalCost = computed(() => {
   return safe.toFixed(4)
 })
 
-const formatShortAxisDate = (raw: string): string => {
+const normalizeAxisRawDate = (raw: string): string => {
   const trimmed = raw.trim()
   if (!trimmed) return ''
-  if (trimmed.includes('T')) {
-    const [datePart, timePart = ''] = trimmed.split('T')
-    const md = datePart.length >= 10 ? datePart.slice(5) : datePart
-    return props.granularity === 'hour' ? `${md} ${timePart.slice(0, 5)}` : md
+  if (props.granularity === 'day') {
+    const match = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed)
+    if (match) return match[1]
   }
-  if (trimmed.includes(' ')) {
-    const [datePart, timePart = ''] = trimmed.split(' ')
-    const md = datePart.length >= 10 ? datePart.slice(5) : datePart
-    return props.granularity === 'hour' ? `${md} ${timePart.slice(0, 5)}` : md
-  }
-  return trimmed.length >= 10 ? trimmed.slice(5) : trimmed
+  return trimmed
 }
+
+const axisRawDates = computed(() => props.trendData.map((d) => normalizeAxisRawDate(d.date)))
 
 const formatCostAxis = (value: number): string => {
   const safe = Number.isFinite(value) ? value : 0
@@ -248,19 +256,11 @@ const formatCostExact = (value: number): string => {
   return `$${safe.toFixed(4)}`
 }
 
-const formatTokensCompact = (value: number): string => {
-  const safe = Number.isFinite(value) ? value : 0
-  if (safe >= 1_000_000_000) return `${(safe / 1_000_000_000).toFixed(2)}B`
-  if (safe >= 1_000_000) return `${(safe / 1_000_000).toFixed(2)}M`
-  if (safe >= 1_000) return `${(safe / 1_000).toFixed(2)}K`
-  return safe.toLocaleString()
-}
-
 const chartData = computed(() => {
   void locale?.value
   if (!props.trendData.length) return null
   return {
-    labels: props.trendData.map((d) => formatShortAxisDate(d.date)),
+    labels: axisRawDates.value,
     datasets: [
       {
         label: t('usage.actualCost'),
@@ -311,7 +311,7 @@ const barOptions = computed(() => {
             if (!point) return `${actualLabel}: ${spend}`
             return [
               `${actualLabel}: ${spend}`,
-              `${tokensLabel}: ${formatTokensCompact(Number(point.total_tokens ?? 0))}`,
+              `${tokensLabel}: ${formatChartTokens(point.total_tokens)}`,
               `${requestsLabel}: ${Number(point.requests ?? 0).toLocaleString()}`,
             ]
           },
@@ -329,6 +329,7 @@ const barOptions = computed(() => {
           maxTicksLimit: 6,
           padding: 6,
           font: { size: 11 },
+          callback: createCompactTimeTickCallback(axisRawDates.value),
         },
       },
       y: {

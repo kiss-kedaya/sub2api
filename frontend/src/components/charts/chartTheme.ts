@@ -54,7 +54,7 @@ const TOKENS = {
   output: palette('#10b981', '#34d399'),
   cacheCreation: palette('#f59e0b', '#fbbf24'),
   cacheRead: palette('#06b6d4', '#22d3ee'),
-  cacheHitRate: palette('#8b5cf6', '#a78bfa'),
+  cacheHitRate: palette('#7c3aed', '#a78bfa'),
   danger: palette('#f43f5e', '#fb7185')
 } as const
 
@@ -534,4 +534,47 @@ export function chartTooltipStyle(theme: ChartTheme) {
     bodyFont: { size: 12 },
     footerFont: { size: 11 }
   }
+}
+
+export function toFiniteChartNumber(value: unknown): number {
+  const n = Number(value)
+  return Number.isFinite(n) ? n : 0
+}
+
+export function formatChartTokens(value: unknown): string {
+  const safe = toFiniteChartNumber(value)
+  if (safe >= 1_000_000_000) return `${(safe / 1_000_000_000).toFixed(2)}B`
+  if (safe >= 1_000_000) return `${(safe / 1_000_000).toFixed(2)}M`
+  if (safe >= 1_000) return `${(safe / 1_000).toFixed(2)}K`
+  return safe.toLocaleString()
+}
+
+export function formatChartCost(value: unknown): string {
+  const safe = toFiniteChartNumber(value)
+  if (safe >= 1000) return `${(safe / 1000).toFixed(2)}K`
+  if (safe >= 1) return safe.toFixed(2)
+  if (safe >= 0.01) return safe.toFixed(3)
+  return safe.toFixed(4)
+}
+
+/** Mix a #rrggbb hex toward white (amount > 0) or black (amount < 0) for theme-aware hover states. */
+export function shiftHexLuminance(hex: string, amount: number): string {
+  const clean = hex.trim().replace(/^#/, '')
+  if (!/^[0-9a-f]{6}$/i.test(clean)) return hex
+  const target = amount >= 0 ? 255 : 0
+  const weight = Math.min(1, Math.max(0, Math.abs(amount)))
+  const r = parseInt(clean.slice(0, 2), 16)
+  const g = parseInt(clean.slice(2, 4), 16)
+  const b = parseInt(clean.slice(4, 6), 16)
+  return toHex(r + (target - r) * weight, g + (target - g) * weight, b + (target - b) * weight)
+}
+
+/** True when a #rrggbb surface hex is dark (luminance < 0.5), avoiding direct DOM `.dark` reads. */
+export function isDarkHexSurface(hex: string): boolean {
+  const clean = hex.trim().replace(/^#/, '')
+  if (!/^[0-9a-f]{6}$/i.test(clean)) return false
+  const r = parseInt(clean.slice(0, 2), 16)
+  const g = parseInt(clean.slice(2, 4), 16)
+  const b = parseInt(clean.slice(4, 6), 16)
+  return (0.299 * r + 0.587 * g + 0.114 * b) < 128
 }

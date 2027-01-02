@@ -33,7 +33,7 @@
         </template>
       </UAlert>
     </div>
-    <div v-else class="signal-trend px-2 pb-2 pt-4 sm:px-4">
+    <div v-else class="signal-trend px-3 pb-4 pt-4 sm:px-5">
       <TokenUsageTrend
         bare
         :trend-data="trend"
@@ -84,10 +84,6 @@ const totalLabel = computed(() => {
 <style scoped>
 .signal-trend { min-width: 0; max-width: 100%; overflow: hidden; }
 .signal-trend :deep(canvas) { max-width: 100%; }
-/* The trend component brings its own card and title; inside this card it is just the chart. */
-/* `.card` is a layered utility, so this unlayered rule wins without !important. */
-.signal-trend :deep(.card) { padding: 0; border: 0; border-radius: 0; background: transparent; }
-.signal-trend :deep(.card > h3) { display: none; }
 .signal-trend :deep(.h-48) { height: 280px; }
 @media (max-width: 639px) {
   .signal-trend :deep(.h-48) { height: 220px; }

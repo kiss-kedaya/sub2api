@@ -1,7 +1,7 @@
 <template>
   <section class="signal-recent min-w-0 pt-4">
     <header v-if="startDate && endDate" class="mb-3 flex justify-end">
-      <span class="text-xs text-muted tabular-nums">{{ startDate }} / {{ endDate }}</span>
+      <span class="text-xs text-muted tabular-nums">{{ startDate }} – {{ endDate }}</span>
     </header>
     <div v-if="loading" class="flex justify-center py-12"><LoadingSpinner size="lg" /></div>
     <div v-else-if="data.length === 0" class="py-6">
@@ -18,7 +18,7 @@
           <span class="signal-request-model font-medium text-highlighted wrap-anywhere">{{ row.original.model }}</span>
         </template>
         <template #created_at-cell="{ row }">
-          <time class="tabular-nums" :datetime="row.original.created_at">{{ formatDateTime(row.original.created_at) }}</time>
+          <time class="whitespace-nowrap text-muted tabular-nums" :datetime="row.original.created_at">{{ formatDateTime(row.original.created_at) }}</time>
         </template>
         <template #tokens-header><div class="text-right">{{ t('dashboard.tokens') }}</div></template>
         <template #tokens-cell="{ row }">
@@ -30,11 +30,11 @@
         </template>
         <template #standard-header><div class="text-right">{{ t('dashboard.standard') }}</div></template>
         <template #standard-cell="{ row }">
-          <div class="text-right"><span class="signal-standard tabular-nums">${{ formatCost(row.original.total_cost) }}</span></div>
+          <div class="text-right"><span class="signal-standard text-muted tabular-nums">${{ formatCost(row.original.total_cost) }}</span></div>
         </template>
       </UTable>
-      <div class="flex justify-end pt-2">
-        <UButton to="/usage" color="neutral" variant="ghost" trailing-icon="i-kubai-arrow-right" class="signal-view-all">{{ t('dashboard.viewAllUsage') }}</UButton>
+      <div class="flex justify-end pt-3">
+        <UButton to="/usage" color="neutral" variant="ghost" trailing-icon="i-kubai-arrow-right" class="signal-view-all max-sm:min-h-11">{{ t('dashboard.viewAllUsage') }}</UButton>
       </div>
     </template>
   </section>

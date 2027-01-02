@@ -1,5 +1,5 @@
 <template>
-  <section class="space-y-3.5" data-testid="subsite-overview-charts">
+  <section class="space-y-3" data-testid="subsite-overview-charts" :aria-busy="loading || undefined">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex min-w-0 items-center gap-2">
         <h2 class="truncate text-base font-semibold tracking-[-0.015em] text-highlighted">
@@ -9,14 +9,14 @@
           color="neutral"
           variant="subtle"
           size="xs"
-          class="shrink-0"
+          class="shrink-0 rounded-sm"
           data-testid="subsite-overview-charts-granularity"
         >
           {{ granularity === 'hour' ? t('subsiteAdmin.overview.chartsGranularityHour') : t('subsiteAdmin.overview.chartsGranularityDay') }}
         </UBadge>
       </div>
       <span
-        class="inline-flex items-center gap-1.5 rounded-full border border-default/80 bg-muted/45 px-2.5 py-0.5 text-xs tabular-nums text-muted"
+        class="text-xs tabular-nums text-muted"
         data-testid="subsite-overview-charts-range"
       >
         {{ rangeLabel }}
@@ -28,7 +28,7 @@
         <TokenUsageTrend
           class="h-full"
           :trend-data="trendData"
-          :loading="loading"
+          :loading="chartLoading"
           :error="trendError"
         />
       </div>
@@ -37,7 +37,7 @@
           v-model:metric="modelMetric"
           class="h-full"
           :model-stats="modelStats"
-          :loading="loading"
+          :loading="chartLoading"
           :model-stats-error="modelStatsError"
           :show-account-cost="false"
           :show-source-toggle="false"
@@ -55,6 +55,7 @@ import { useI18n } from 'vue-i18n'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
 import { subsiteAdminAPI } from '@/api/subsiteAdmin'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
 import type { ModelStat, TrendDataPoint } from '@/types'
 
@@ -70,6 +71,14 @@ const trendData = ref<TrendDataPoint[]>([])
 const modelStats = ref<ModelStat[]>([])
 const modelMetric = ref<'tokens' | 'actual_cost'>('tokens')
 const loading = ref(false)
+const hasLoadedOnce = ref(false)
+const delayedLoading = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => hasLoadedOnce.value,
+})
+// Keep initial cold-load spinner active so empty child charts never flash "No data" in 0-180ms,
+// while period switches and silent refreshes keep current charts visible without flicker.
+const chartLoading = computed(() => (hasLoadedOnce.value ? delayedLoading.value : loading.value))
 const trendError = ref(false)
 const modelStatsError = ref(false)
 let loadSeq = 0
@@ -157,6 +166,7 @@ async function loadCharts(): Promise<void> {
     }
   } finally {
     if (seq === loadSeq) {
+      hasLoadedOnce.value = true
       loading.value = false
     }
   }

@@ -260,7 +260,7 @@ const formatDuration = (ms: number) => ms >= 1000 ? `${(ms / 1000).toFixed(2)}s`
 .signal-summary-grid > * {
   position: relative;
   container-type: inline-size;
-  --metric-ink: var(--ui-text-toned);
+  --metric-ink: var(--ui-text-muted);
   min-width: 0;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
@@ -274,12 +274,7 @@ const formatDuration = (ms: number) => ms >= 1000 ? `${(ms / 1000).toFixed(2)}s`
 }
 .signal-summary-grid > .signal-metric--balance {
   --metric-ink: var(--ui-primary);
-  background: color-mix(in oklab, var(--ui-primary) 5%, var(--ui-bg));
 }
-.signal-metric--balance :deep(.dashboard-stat-value) { color: var(--ui-primary); }
-.signal-summary-grid > .signal-metric--cost { --metric-ink: var(--ui-warning); }
-.signal-summary-grid > :is(.signal-metric--tokens, .signal-metric--total) { --metric-ink: var(--ui-info); }
-.signal-summary-grid > .signal-reading { --metric-ink: var(--ui-success); }
 .signal-summary-grid :deep([data-slot='container']) {
   min-width: 0;
   gap: 0.5rem;
@@ -293,19 +288,21 @@ const formatDuration = (ms: number) => ms >= 1000 ? `${(ms / 1000).toFixed(2)}s`
 .signal-summary-grid :deep([data-slot='leading']) {
   flex: none;
   margin: 0;
-  padding: 0.375rem;
-  background: color-mix(in oklab, var(--metric-ink) 9%, transparent);
-  --tw-ring-color: color-mix(in oklab, var(--metric-ink) 12%, transparent);
+  padding: 0;
+  background: transparent;
+  --tw-ring-color: transparent;
 }
 .signal-summary-grid :deep([data-slot='leadingIcon']) { color: var(--metric-ink); }
 .signal-summary-grid :deep([data-slot='title']) {
-  color: var(--ui-text);
+  color: var(--ui-text-muted);
   font-size: 0.8125rem;
+  font-weight: 500;
   letter-spacing: 0;
   text-transform: none;
 }
 .signal-summary-grid :deep(.dashboard-stat-value) {
-  font-size: clamp(1.25rem, 2vw, 1.75rem);
+  font-size: clamp(1.25rem, 2.2vw, 2rem);
+  line-height: 1.15;
   letter-spacing: -0.025em;
 }
 .signal-long-value { font-size: clamp(0.8125rem, 9.5cqi, 1em); }
@@ -339,13 +336,12 @@ const formatDuration = (ms: number) => ms >= 1000 ? `${(ms / 1000).toFixed(2)}s`
 }
 .signal-unit { color: var(--ui-text-muted); font-size: 0.6875rem; }
 @media (max-width: 639px) {
-  .signal-summary-grid :deep([data-slot='leading']) { padding: 0.25rem; }
   .signal-summary-grid :deep([data-slot='title']) { font-size: 0.75rem; }
   .signal-summary-grid :deep(.text-xs) { font-size: 0.6875rem; }
 }
 
 .signal-label { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; color: var(--ui-text-muted); }
-.signal-spend { color: var(--signal-amber, #b45309); }
+.signal-spend { color: var(--ui-text-highlighted); }
 
 .signal-platform-empty { padding: 40px 0; color: var(--ui-text-muted); font-size: 14px; text-align: center; }
 .signal-platform { min-width: 0; padding: 16px 0; border-top: 1px solid var(--ui-border); }
@@ -359,12 +355,12 @@ const formatDuration = (ms: number) => ms >= 1000 ? `${(ms / 1000).toFixed(2)}s`
 .signal-quota { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--ui-border); }
 .signal-quota-window { margin-top: 8px; }
 .signal-quota-label > span:first-child { color: var(--ui-text-muted); }
-.signal-quota-track { height: 4px; margin-top: 4px; overflow: hidden; border-radius: 999px; background: var(--ui-bg-accented); }
+.signal-quota-track { height: 5px; margin-top: 6px; overflow: hidden; border-radius: 2px; background: var(--ui-bg-accented); }
 .signal-quota-fill { height: 100%; border-radius: inherit; }
-.signal-quota-fill.bg-green-500 { background: var(--signal-accent, #155dfc); }
-.signal-quota-fill.bg-amber-500 { background: var(--signal-amber, #d97706); }
-.signal-quota-fill.bg-red-500 { background: var(--signal-danger, #dc2626); }
-.signal-quota-label > .signal-disabled { color: var(--signal-danger, #dc2626); }
+.signal-quota-fill.bg-green-500 { background: var(--ui-primary); }
+.signal-quota-fill.bg-amber-500 { background: var(--ui-warning); }
+.signal-quota-fill.bg-red-500 { background: var(--ui-error); }
+.signal-quota-label > .signal-disabled { color: var(--ui-error); }
 .signal-reset { margin-top: 4px; font-size: 11px; color: var(--ui-text-muted); }
 @media (max-width: 420px) {
   .signal-platform-ledger { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
