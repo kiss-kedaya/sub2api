@@ -329,7 +329,7 @@ const barOptions = computed(() => {
           maxTicksLimit: 6,
           padding: 6,
           font: { size: 11 },
-          callback: createCompactTimeTickCallback(axisRawDates.value),
+          callback: createCompactTimeTickCallback(axisRawDates.value, { preserveDates: true }),
         },
       },
       y: {

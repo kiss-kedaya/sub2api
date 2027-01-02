@@ -28,7 +28,7 @@
         <TokenUsageTrend
           class="h-full"
           :trend-data="trendData"
-          :loading="chartLoading"
+          :loading="trendLoading"
           :error="trendError"
         />
       </div>
@@ -37,7 +37,7 @@
           v-model:metric="modelMetric"
           class="h-full"
           :model-stats="modelStats"
-          :loading="chartLoading"
+          :loading="modelsLoading"
           :model-stats-error="modelStatsError"
           :show-account-cost="false"
           :show-source-toggle="false"
@@ -55,7 +55,6 @@ import { useI18n } from 'vue-i18n'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
 import { subsiteAdminAPI } from '@/api/subsiteAdmin'
-import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
 import type { ModelStat, TrendDataPoint } from '@/types'
 
@@ -71,14 +70,15 @@ const trendData = ref<TrendDataPoint[]>([])
 const modelStats = ref<ModelStat[]>([])
 const modelMetric = ref<'tokens' | 'actual_cost'>('tokens')
 const loading = ref(false)
-const hasLoadedOnce = ref(false)
-const delayedLoading = useDelayedLoading(loading, {
-  delayMs: 180,
-  hasData: () => hasLoadedOnce.value,
-})
-// Keep initial cold-load spinner active so empty child charts never flash "No data" in 0-180ms,
-// while period switches and silent refreshes keep current charts visible without flicker.
-const chartLoading = computed(() => (hasLoadedOnce.value ? delayedLoading.value : loading.value))
+const loadedPeriod = ref<SubsiteOverviewPeriod | null>(null)
+// Keep same-period refreshes silent when a chart already has valid data; show loading on initial load,
+// period switches, or retries when that chart currently has no data to display.
+const trendLoading = computed(
+  () => loading.value && (loadedPeriod.value !== props.period || trendData.value.length === 0),
+)
+const modelsLoading = computed(
+  () => loading.value && (loadedPeriod.value !== props.period || modelStats.value.length === 0),
+)
 const trendError = ref(false)
 const modelStatsError = ref(false)
 let loadSeq = 0
@@ -126,7 +126,8 @@ const rangeLabel = computed(() => {
 
 async function loadCharts(): Promise<void> {
   const seq = ++loadSeq
-  const { startDate, endDate, granularity: reqGranularity } = resolveRange(props.period)
+  const requestedPeriod = props.period
+  const { startDate, endDate, granularity: reqGranularity } = resolveRange(requestedPeriod)
   const baseParams = {
     start_date: startDate,
     end_date: endDate,
@@ -166,7 +167,7 @@ async function loadCharts(): Promise<void> {
     }
   } finally {
     if (seq === loadSeq) {
-      hasLoadedOnce.value = true
+      loadedPeriod.value = requestedPeriod
       loading.value = false
     }
   }
