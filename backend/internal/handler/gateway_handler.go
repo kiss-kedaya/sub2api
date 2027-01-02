@@ -9,6 +9,7 @@ import (
 	"math"
 	"math/bits"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -369,6 +370,19 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		h.handleStreamingAwareError(c, status, code, message, streamStarted)
 		return
 	}
+
+	// Claude 桌面版自身的连通性探测不带任何 Claude Code 标记，转发到订阅账号只会被上游拒绝，故本地应答。
+	if apiKey.Group != nil && apiKey.Group.ClaudeCodeOnly && apiKey.Group.FallbackGroupID == nil &&
+		len(apiKey.CandidateGroupIDs()) <= 1 &&
+		isClaudeDesktopProbe(c.GetHeader("User-Agent"), parsedReq.MaxTokens) {
+		if reqStream {
+			sendMockInterceptStream(c, reqModel, InterceptTypeMaxTokensOneHaiku)
+		} else {
+			sendMockInterceptResponse(c, reqModel, InterceptTypeMaxTokensOneHaiku)
+		}
+		return
+	}
+
 	pricingGuardKind := service.BillingRequestKindToken
 	if service.IsChatCompletionsImageGenerationRequest(reqModel, channelMapping.MappedModel, nil) {
 		pricingGuardKind = service.BillingRequestKindImage
@@ -3370,6 +3384,12 @@ func isHaikuModel(model string) bool {
 // 条件：max_tokens == 1 且 model 包含 "haiku"
 func isMaxTokensOneHaikuRequest(model string, maxTokens int) bool {
 	return maxTokens == 1 && isHaikuModel(model)
+}
+
+var claudeDesktopUAPattern = regexp.MustCompile(`\bClaude/\d.*\bElectron/\d`)
+
+func isClaudeDesktopProbe(userAgent string, maxTokens int) bool {
+	return maxTokens == 1 && claudeDesktopUAPattern.MatchString(userAgent)
 }
 
 // detectInterceptType 检测请求是否需要拦截，返回拦截类型

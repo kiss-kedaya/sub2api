@@ -817,16 +817,17 @@ func (r *userRepository) GetLatestUsedAtByUserIDs(ctx context.Context, userIDs [
 
 func latestUserUsedAtQuery(userIDs []int64, dialectName string) (string, []any) {
 	if dialectName == dbent.DialectPostgres {
-		// One backward index probe per user on (user_id, created_at) instead of
-		// scanning and aggregating millions of historical rows via GROUP BY.
+		// Equal range bounds keep both keys of idx_usage_logs_user_created(user_id, created_at)
+		// in the ordering so PostgreSQL cannot drop user_id and scan the global time index
+		// to exhaustion for inactive users.
 		return `
 		SELECT requested.user_id, latest.created_at AS last_used_at
 		FROM unnest($1::bigint[]) AS requested(user_id)
 		CROSS JOIN LATERAL (
 			SELECT ul.created_at
 			FROM usage_logs AS ul
-			WHERE ul.user_id = requested.user_id
-			ORDER BY ul.created_at DESC
+			WHERE ul.user_id BETWEEN requested.user_id AND requested.user_id
+			ORDER BY ul.user_id DESC, ul.created_at DESC
 			LIMIT 1
 		) AS latest`, []any{pq.Array(userIDs)}
 	}
@@ -853,11 +854,11 @@ func (r *userRepository) GetLatestUsedAtByUserID(ctx context.Context, userID int
 }
 
 func userLastUsedAtOrderSQL(sortOrder string) string {
-	// Use a backward index probe (ORDER BY created_at DESC LIMIT 1) on
-	// idx_usage_logs_user_created(user_id, created_at) instead of correlated
-	// MAX(created_at), which Postgres cannot rewrite via preprocess_minmax_aggregates
-	// and would otherwise scan every historical usage_logs row per user.
-	const subquery = "(SELECT ul.created_at FROM usage_logs AS ul WHERE ul.user_id = users.id ORDER BY ul.created_at DESC LIMIT 1)"
+	// With equality, PostgreSQL can discard user_id from the ordering and scan
+	// the global time index to exhaustion for inactive users. Equal range bounds
+	// keep both keys of idx_usage_logs_user_created(user_id, created_at) in the
+	// ordering while limiting the probe to this user.
+	const subquery = "(SELECT ul.created_at FROM usage_logs AS ul WHERE ul.user_id BETWEEN users.id AND users.id ORDER BY ul.user_id DESC, ul.created_at DESC LIMIT 1)"
 	if sortOrder == pagination.SortOrderAsc {
 		return subquery + " ASC NULLS FIRST, users.id ASC"
 	}
@@ -879,7 +880,7 @@ func (r *userRepository) filterUsersByAttributes(ctx context.Context, attrs map[
 	argIndex := 1
 	for attrID, value := range attrs {
 		clauses = append(clauses, fmt.Sprintf("(attribute_id = $%d AND value ILIKE $%d)", argIndex, argIndex+1))
-		args = append(args, attrID, "%"+value+"%")
+		args = append(args, attrID, "%"+escapeLikePattern(value)+"%")
 		argIndex += 2
 	}
 

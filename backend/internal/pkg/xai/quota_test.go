@@ -140,6 +140,22 @@ func TestParseResetHeaderMillisecondsEpochNormalized(t *testing.T) {
 	require.Equal(t, int64(1893456000), *snapshot.Tokens.ResetUnix)
 }
 
+func TestParseQuotaHeadersNegativeRetryAfterAndReset(t *testing.T) {
+	t.Parallel()
+
+	headers := http.Header{}
+	headers.Set("x-ratelimit-remaining-requests", "0")
+	headers.Set("x-ratelimit-reset-requests", "-60")
+	headers.Set("retry-after", "-30")
+
+	snapshot := ParseQuotaHeaders(headers, http.StatusTooManyRequests)
+	require.NotNil(t, snapshot)
+	require.NotNil(t, snapshot.RetryAfterSeconds)
+	require.Equal(t, 0, *snapshot.RetryAfterSeconds)
+	require.NotNil(t, snapshot.Requests)
+	require.Nil(t, snapshot.Requests.ResetUnix)
+}
+
 func TestParseQuotaHeadersReturnsNilForMissingHeaders(t *testing.T) {
 	t.Parallel()
 

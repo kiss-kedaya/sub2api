@@ -34,7 +34,8 @@ func TestUserRepoGetLatestUsedAtByUserIDs_UsesLateralIndexProbe(t *testing.T) {
 
 	sqlText := captured.last()
 	require.Contains(t, sqlText, "CROSS JOIN LATERAL")
-	require.Contains(t, sqlText, "ORDER BY ul.created_at DESC")
+	require.Contains(t, sqlText, "WHERE ul.user_id BETWEEN requested.user_id AND requested.user_id")
+	require.Contains(t, sqlText, "ORDER BY ul.user_id DESC, ul.created_at DESC")
 	require.Contains(t, sqlText, "LIMIT 1")
 	require.NotContains(t, sqlText, "GROUP BY")
 }
