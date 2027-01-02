@@ -440,10 +440,13 @@ func (s *sparkShadowGroupRepoStub) GetByIDLite(_ context.Context, id int64) (*Gr
 	for i := range s.groups {
 		if s.groups[i].ID == id {
 			g := s.groups[i]
+			if g.Platform == "" {
+				g.Platform = PlatformOpenAI
+			}
 			return &g, nil
 		}
 	}
-	return &Group{ID: id}, nil
+	return &Group{ID: id, Platform: PlatformOpenAI}, nil
 }
 
 // TestCreateShadow_DefaultGroupBinding 验证外审 F4:未指定 group_ids 时
@@ -765,24 +768,14 @@ func (s *bindFailRepoStub) BindGroups(_ context.Context, _ int64, _ []int64) err
 	return errors.New("simulated bind failure")
 }
 
-// sparkShadowValidatingGroupRepoStub 实现 groupExistenceBatchReader(ExistsByIDs),
-// 使 validateGroupIDsExist 走批量存在性校验路径。
 type sparkShadowValidatingGroupRepoStub struct {
 	groupRepoStub
 	existing map[int64]bool
 }
 
-func (s *sparkShadowValidatingGroupRepoStub) ExistsByIDs(_ context.Context, ids []int64) (map[int64]bool, error) {
-	out := make(map[int64]bool, len(ids))
-	for _, id := range ids {
-		out[id] = s.existing[id]
-	}
-	return out, nil
-}
-
 func (s *sparkShadowValidatingGroupRepoStub) GetByIDLite(_ context.Context, id int64) (*Group, error) {
 	if s.existing[id] {
-		return &Group{ID: id}, nil
+		return &Group{ID: id, Platform: PlatformOpenAI}, nil
 	}
 	return nil, ErrGroupNotFound
 }

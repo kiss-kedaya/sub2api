@@ -134,6 +134,7 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 		}
 		requestIDHeader = idHeader
 
+		upstreamReq = withOfficialGoogleLongStreamProfile(upstreamReq)
 		upstreamReq = applySelfOperatedAccountOutboundGuard(upstreamReq, account)
 		resp, err = s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
 		releaseUpstreamRequestPayload(upstreamReq, resp)

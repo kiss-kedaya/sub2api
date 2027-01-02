@@ -26,6 +26,13 @@ export default {
     platformSection: '{platform}',
     summary: '可用率 {success} · 缓存率 {cache}',
     ranges: { '90m': '90m', '24h': '24h', '7d': '7d', '30d': '30d' },
+    sortLabel: '卡片排序方式',
+    sortOptions: {
+      default: '默认排序',
+      availability_desc: '按可用率排序',
+      ttft_asc: '按首 Token 排序',
+      cache_desc: '按缓存率排序',
+    },
     watchSubscribeAria: '订阅分组 {name} 的变更通知',
     watchUnsubscribeAria: '取消订阅分组 {name} 的变更通知',
     watchSubscribeTooltip: '点击订阅：改价、状态变黑不可用或恢复绿色时，将通过邮箱与 Bark 通知',

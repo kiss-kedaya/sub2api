@@ -20,6 +20,7 @@
         :name="siteName"
         :to="homePath"
         :collapsed="collapsed"
+        :version="adminSidebarVersion"
         @navigate="closeMobile"
       />
     </template>
@@ -384,6 +385,12 @@ const homePath = computed(() => authStore.isAdminObserver ? '/admin/usage' : isA
 // Site settings from appStore (cached, no flicker)
 const isSubsite = computed(() => Boolean(appStore.isSubsite || (appStore.subsiteId ?? 0) > 0))
 const isTenantIsolated = computed(() => isSubsite.value || authStore.isSubsiteUser)
+// Strictly main-site super admins only (and fail-closed until public settings confirm non-subsite):
+// never expose platform version to regular users, admin observers, subsite owners, or tenant-isolated sessions.
+const adminSidebarVersion = computed(() => {
+  if (!settingsLoaded.value || !isAdmin.value || authStore.isAdminObserver || isTenantIsolated.value) return ''
+  return (appStore.currentVersion || appStore.siteVersion || appStore.cachedPublicSettings?.version || '').trim()
+})
 const siteName = computed(() => {
   if (!isSubsite.value && authStore.isSubsiteUser) {
     return resolveSiteDisplayName(

@@ -1211,8 +1211,12 @@
           <GroupSelector
             v-model="groupIds"
             :groups="groups"
+            :platforms="targetSelectedPlatforms"
             aria-labelledby="bulk-edit-groups-label"
           />
+          <p v-if="isMixedPlatform" class="mt-1.5 text-xs text-muted">
+            {{ t('admin.accounts.bulkEdit.mixedPlatformGroupsHint') }}
+          </p>
         </div>
         </template>
       </SettingRow>

@@ -826,6 +826,7 @@ export default {
         longContextShadowHint: 'Long-context billing belongs to the parent account. Selected shadow accounts keep following their parent, including when targets come from a filter.',
         longContextParentRequired: 'All selected accounts are shadows. Select the parent account to change long-context billing.',
         mixedPlatformWarning: 'Selected accounts span multiple platforms ({platforms}). Model mapping presets shown are combined — ensure mappings are appropriate for each platform.',
+        mixedPlatformGroupsHint: 'Only groups compatible with all selected account platforms are listed.',
         autoSyncTitle: 'Upstream model auto-sync',
         autoSyncHint: 'Pulls each account upstream model list in turn and overwrites the Model restriction whitelist with the result. An empty upstream list never overwrites an existing restriction.',
         autoSyncEnabledLabel: 'Scheduled pull overwrites the whitelist',

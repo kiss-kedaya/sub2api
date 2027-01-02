@@ -29,6 +29,8 @@ import (
 
 const openAIResponsesClientToolMappingContextKey = "openai_responses_client_tool_mapping"
 
+var openAISSEOutputFieldNeedle = []byte(`"output"`)
+
 type openAIInvalidEncryptedRecoveryStage uint8
 
 const (
@@ -3328,6 +3330,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithIntervals(
 
 	usage := &OpenAIUsage{}
 	imageCounter := newOpenAIImageOutputCounter()
+	var streamDoneItems *responsesStreamOutputItems
 	ttft := streamengine.NewTTFTTracker(startTime)
 	responseID := ""
 	ttftMode := s.openAITTFTMode(ctx)
@@ -3951,6 +3954,31 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithIntervals(
 						trimmedData = strings.TrimSpace(string(rewritten))
 						line = "data: " + string(rewritten)
 						frame = parseTrustedOpenAISSEDataFrame(dataBytes, eventType)
+					}
+				}
+			}
+			if frame.validJSON {
+				switch frame.payloadEventType {
+				case "response.output_item.done":
+					if streamDoneItems == nil {
+						streamDoneItems = newResponsesStreamOutputItems()
+					}
+					payloadFrame := frame
+					payloadFrame.eventType = frame.payloadEventType
+					streamDoneItems.ObserveFrame(payloadFrame)
+				case "response.completed", "response.done", "response.incomplete", "response.cancelled", "response.canceled":
+					if streamDoneItems != nil && streamDoneItems.HasItems() &&
+						(bytes.Contains(dataBytes, openAISSEOutputFieldNeedle) || bytes.Contains(dataBytes, openAISSEBackslashUNeedle)) {
+						if output := frame.root.Get("response.output"); output.IsArray() && len(output.Array()) == 0 {
+							terminalFrame := frame
+							terminalFrame.eventType = frame.payloadEventType
+							if filledData, filled := normalizeResponsesStreamingTerminalFrameOutput(terminalFrame, nil, streamDoneItems, nil); filled {
+								dataBytes = filledData
+								trimmedData = strings.TrimSpace(string(filledData))
+								line = "data: " + string(filledData)
+								frame = parseTrustedOpenAISSEDataFrame(dataBytes, eventType)
+							}
+						}
 					}
 				}
 			}

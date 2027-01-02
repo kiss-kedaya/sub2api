@@ -1528,6 +1528,12 @@ func isOfficialOpenAIUpstreamHost(host string) bool {
 
 func (s *httpUpstreamService) resolveProtocolMode(profile service.HTTPUpstreamProfile, proxyKey string, parsedProxy *url.URL, destHost string) string {
 	if profile == service.HTTPUpstreamProfileLongStream {
+		// Only official Google hosts are safe for H2 + 10s/5s PING keepalive.
+		// Third-party Gemini relays / custom base_urls frequently stall before
+		// the first HEADERS frame or mishandle HTTP/2 PING.
+		if destHost != "" && !service.IsOfficialGoogleUpstreamHost(destHost) {
+			return upstreamProtocolModeDefault
+		}
 		return upstreamProtocolModeLongStreamH2
 	}
 	if profile == service.HTTPUpstreamProfileGrok {

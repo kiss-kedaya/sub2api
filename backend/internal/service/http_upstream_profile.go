@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"net"
 	"net/http"
+	"strings"
 )
 
 // HTTPUpstreamProfile marks HTTP upstream requests that need provider-specific
@@ -113,6 +115,40 @@ func WithHTTPUpstreamRequestGzipDisabled(ctx context.Context) context.Context {
 
 func HTTPUpstreamRequestGzipDisabled(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(httpUpstreamDisableRequestGzipContextKey{}) == true
+}
+
+// IsOfficialGoogleUpstreamHost reports whether host (bare host or host:port)
+// targets an official Google API host (*.googleapis.com) such as
+// generativelanguage.googleapis.com, cloudcode-pa.googleapis.com,
+// daily-cloudcode-pa.googleapis.com, or (*-)aiplatform.googleapis.com.
+func IsOfficialGoogleUpstreamHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" {
+		return false
+	}
+	if strings.HasPrefix(h, "[") {
+		if idx := strings.IndexByte(h, ']'); idx > 1 {
+			h = h[1:idx]
+		}
+	} else if parsedHost, _, err := net.SplitHostPort(h); err == nil {
+		h = parsedHost
+	}
+	h = strings.TrimSuffix(h, ".")
+	if h == "" || strings.HasPrefix(h, ".") || strings.Contains(h, "..") {
+		return false
+	}
+	return h == "googleapis.com" || strings.HasSuffix(h, ".googleapis.com")
+}
+
+// withOfficialGoogleLongStreamProfile attaches HTTPUpstreamProfileLongStream
+// (HTTP/2 + 10s/5s PING keepalive) strictly when req targets an official Google
+// host. Third-party Gemini relays and custom base_urls keep the default profile
+// so slow first-byte relays that mishandle HTTP/2 PING are never aborted.
+func withOfficialGoogleLongStreamProfile(req *http.Request) *http.Request {
+	if req == nil || req.URL == nil || !IsOfficialGoogleUpstreamHost(req.URL.Hostname()) {
+		return req
+	}
+	return req.WithContext(WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileLongStream))
 }
 
 // WithSelfOperatedAccountOutboundGuard enforces public-hosts-only dialing and

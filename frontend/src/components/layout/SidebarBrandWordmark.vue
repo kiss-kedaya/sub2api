@@ -29,12 +29,20 @@
           <span v-if="parsed.isDomain" class="sidebar-brand-tld">{{ parsed.suffix }}</span>
         </span>
       </router-link>
+      <span
+        v-if="displayVersion"
+        data-testid="sidebar-version-badge"
+        class="sidebar-version-pill rounded-md"
+        :title="displayVersion"
+      >
+        <span class="truncate">{{ displayVersion }}</span>
+      </span>
     </div>
     <router-link
       v-else
       :to="to || '/'"
       class="sidebar-brand-link sidebar-brand-home-link rounded-xl"
-      :title="parsed.fullText"
+      :title="collapsedTitle"
       :aria-label="parsed.fullText"
       @click="$emit('navigate')"
     >
@@ -108,17 +116,33 @@ const props = withDefaults(defineProps<{
   to?: string
   collapsed?: boolean
   variant?: BrandWordmarkVariant
+  /** Optional version pill shown exclusively in expanded sidebar mode (passed only for main-site admins). */
+  version?: string
 }>(), {
   to: '',
   collapsed: false,
   variant: 'sidebar',
+  version: '',
 })
 
 defineEmits<{
   navigate: []
 }>()
 
+function formatBrandVersion(raw?: string): string {
+  const normalized = (raw || '').trim()
+  if (!normalized) return ''
+  if (normalized.startsWith('v')) return normalized
+  return /^\d/.test(normalized) ? `v${normalized}` : normalized
+}
+
 const parsed = computed(() => parseBrandWordmark(props.name))
+const displayVersion = computed(() =>
+  props.variant === 'sidebar' ? formatBrandVersion(props.version) : ''
+)
+const collapsedTitle = computed(() =>
+  displayVersion.value ? `${parsed.value.fullText} (${displayVersion.value})` : parsed.value.fullText
+)
 </script>
 
 <style>
@@ -153,6 +177,36 @@ const parsed = computed(() => parseBrandWordmark(props.name))
   min-width: 0;
   flex: 1 1 auto;
   align-items: center;
+  gap: 0.5rem;
+}
+
+.sidebar-version-pill {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  max-width: 7.5rem;
+  white-space: nowrap;
+  margin-top: 2px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in oklab, var(--ui-border-accented) 78%, transparent);
+  background: color-mix(in oklab, var(--ui-bg-elevated) 72%, #ffffff);
+  box-shadow: 0 1px 1px rgb(15 23 42 / 0.03);
+  padding: 3px 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: -0.015em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ui-text-muted);
+  user-select: none;
+}
+
+.dark .sidebar-version-pill {
+  border-color: rgb(255 255 255 / 0.1);
+  background: color-mix(in oklab, var(--ui-bg-elevated) 82%, transparent);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05);
+  color: var(--ui-text-muted);
 }
 
 .sidebar-brand-link {

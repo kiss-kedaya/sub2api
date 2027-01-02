@@ -26,6 +26,13 @@ export default {
     platformSection: '{platform}',
     summary: 'Availability {success} · Cache {cache}',
     ranges: { '90m': '90m', '24h': '24h', '7d': '7d', '30d': '30d' },
+    sortLabel: 'Card sort order',
+    sortOptions: {
+      default: 'Default order',
+      availability_desc: 'Sort by availability',
+      ttft_asc: 'Sort by first token',
+      cache_desc: 'Sort by cache rate',
+    },
     watchSubscribeAria: 'Subscribe to alerts for group {name}',
     watchUnsubscribeAria: 'Unsubscribe from alerts for group {name}',
     watchSubscribeTooltip: 'Subscribe for email & Bark alerts on price changes, unavailable (black), or green recovery',
