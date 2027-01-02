@@ -187,7 +187,7 @@ func anthropicBodyTop(c *gin.Context, body []byte) BodyTop {
 
 func hasValidAnthropicMetadataSessionID(c *gin.Context, body []byte) bool {
 	trimmed := trimUTF8BOMBytes(body)
-	if len(trimmed) == 0 || !bytes.Contains(trimmed, []byte("metadata")) {
+	if len(trimmed) == 0 || (!bytes.Contains(trimmed, []byte("metadata")) && !bytes.Contains(trimmed, []byte(`\u`))) {
 		return false
 	}
 	rawUID := strings.TrimSpace(anthropicBodyTop(c, body).Get("metadata.user_id").String())
@@ -305,6 +305,9 @@ func applyAnthropicSub2APIOutboundSessionHeaders(
 		}
 	}
 	if hasValidAnthropicMetadataSessionID(c, body) {
+		return ""
+	}
+	if ov, ok := account.HeaderOverrideValue("session-id"); ok && sanitizeSessionID(ov) != "" {
 		return ""
 	}
 	raw := resolveAnthropicSub2APIAffinityRaw(c, clientHeaders, body)

@@ -223,10 +223,12 @@ func deriveAnthropicCacheControlPromptCacheKey(req *apicompat.AnthropicRequest) 
 	if len(parts) == 0 && !hasMessageCacheControl {
 		return ""
 	}
-	// When messages carry cache_control but system has no cache_control blocks,
-	// still mix plain system text so distinct prompts sharing a generic first
-	// user message (e.g. "hi") cannot collide on previous_response_id.
-	if len(parts) == 0 && len(plainSystemTexts) > 0 {
+	// When messages carry cache_control and we have a distinguishing user text
+	// anchor (never system-only, which would collapse distinct image-only
+	// conversations onto one previous_response_id), mix plain system text so
+	// distinct prompts sharing a generic first user message (e.g. "hi") do not
+	// collide.
+	if len(parts) == 0 && firstUserAnchor != "" && len(plainSystemTexts) > 0 {
 		parts = append(parts, "system_plain:"+strings.Join(plainSystemTexts, "\n"))
 	}
 	if firstUserAnchor != "" {

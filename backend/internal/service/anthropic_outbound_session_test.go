@@ -225,6 +225,19 @@ func TestAnthropicSub2APIOutboundSessionHeaders_HeaderlessSlidingBreakpointsAndG
 		require.Equal(t, "admin-pinned-session", getHeaderRaw(req.Header, openCodeSessionIDHeader))
 	})
 
+	t.Run("account session-id header override suppresses competing X-Session-Id injection", func(t *testing.T) {
+		acc := newSub2APIAnthropicAccount(PlatformAnthropic, true)
+		acc.Credentials[credKeyHeaderOverrideEnabled] = true
+		acc.Credentials[credKeyHeaderOverrides] = map[string]any{
+			"session-id": "admin-pinned-dash-session",
+		}
+		c := newAnthropicOutboundSessionTestContext(t, 501, map[string]string{openCodeSessionIDHeader: "client-sess"})
+		req, _, err := gwSvc.buildUpstreamRequestAnthropicAPIKeyPassthrough(context.Background(), c, acc, turn1, "test-upstream-key")
+		require.NoError(t, err)
+		require.Empty(t, getHeaderRaw(req.Header, openCodeSessionIDHeader), "must not inject higher-priority X-Session-Id when admin pinned session-id")
+		require.Equal(t, "admin-pinned-dash-session", getHeaderRaw(req.Header, "session-id"))
+	})
+
 	t.Run("OAuth account never receives injected X-Session-Id", func(t *testing.T) {
 		oauthAcc := &Account{
 			ID:       55,

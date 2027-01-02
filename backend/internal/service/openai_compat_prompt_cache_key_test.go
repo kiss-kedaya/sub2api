@@ -312,6 +312,25 @@ func TestDeriveAnthropicCacheControlPromptCacheKey_SlidingBreakpointsStayStable(
 		require.Equal(t, deriveAnthropicCacheControlPromptCacheKey(turn1), deriveAnthropicCacheControlPromptCacheKey(turn2))
 	})
 
+	t.Run("plain system with image-only ephemeral first user returns empty to preserve digest fallback", func(t *testing.T) {
+		imgA := &apicompat.AnthropicRequest{
+			Model:  "gpt-6.2-sol",
+			System: mustRawJSON(t, `"Describe the image."`),
+			Messages: []apicompat.AnthropicMessage{
+				{Role: "user", Content: mustRawJSON(t, `[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"},"cache_control":{"type":"ephemeral"}}]`)},
+			},
+		}
+		imgB := &apicompat.AnthropicRequest{
+			Model:  "gpt-6.2-sol",
+			System: mustRawJSON(t, `"Describe the image."`),
+			Messages: []apicompat.AnthropicMessage{
+				{Role: "user", Content: mustRawJSON(t, `[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"BBBB"},"cache_control":{"type":"ephemeral"}}]`)},
+			},
+		}
+		require.Empty(t, deriveAnthropicCacheControlPromptCacheKey(imgA))
+		require.Empty(t, deriveAnthropicCacheControlPromptCacheKey(imgB))
+	})
+
 	t.Run("unicode-escaped cache_control key is recognized", func(t *testing.T) {
 		req := &apicompat.AnthropicRequest{
 			Model: "gpt-6.2-sol",
