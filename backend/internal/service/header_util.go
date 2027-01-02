@@ -58,6 +58,7 @@ var headerWireCasing = map[string]string{
 	// Anthropic 自定义透传头（客户端显式携带时按文档大小写透传）
 	anthropicSigSelfHeaderLower: anthropicSigSelfHeaderWire,
 	endUserIDHeaderLower:        endUserIDHeaderWire,
+	"x-session-id":              openCodeSessionIDHeader,
 }
 
 // headerWireOrder 定义真实 Claude CLI 发送 header 的顺序（基于抓包）。

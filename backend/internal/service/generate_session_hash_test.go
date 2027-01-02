@@ -709,3 +709,82 @@ func TestGenerateSessionHash_GeminiEndToEnd(t *testing.T) {
 	h3 := svc.GenerateSessionHash(parsed3)
 	require.NotEqual(t, h, h3, "different user with same Gemini request should get different hash")
 }
+
+func TestGenerateSessionHash_SlidingMessageCacheControlRemainsSticky(t *testing.T) {
+	svc := &GatewayService{}
+	ctx := &SessionContext{ClientIP: "10.0.0.1", UserAgent: "ai-sdk/anthropic/4.0.15", APIKeyID: 88}
+
+	t.Run("without system cache_control falls back to stable prefix across sliding trailing breakpoints", func(t *testing.T) {
+		turn1 := mustParseSessionHashRequest(t, anthropicSessionBody(
+			"You are a coding assistant.",
+			[]any{
+				msg("user", []any{map[string]any{"type": "text", "text": "Fix bug X", "cache_control": map[string]any{"type": "ephemeral"}}}),
+			},
+			"",
+		), ctx)
+		turn2 := mustParseSessionHashRequest(t, anthropicSessionBody(
+			"You are a coding assistant.",
+			[]any{
+				msg("user", []any{map[string]any{"type": "text", "text": "Fix bug X"}}),
+				msg("assistant", []any{map[string]any{"type": "text", "text": "Inspecting file A...", "cache_control": map[string]any{"type": "ephemeral"}}}),
+				msg("user", []any{map[string]any{"type": "text", "text": "Run tests", "cache_control": map[string]any{"type": "ephemeral"}}}),
+			},
+			"",
+		), ctx)
+		turn3 := mustParseSessionHashRequest(t, anthropicSessionBody(
+			"You are a coding assistant.",
+			[]any{
+				msg("user", "Fix bug X"),
+				msg("assistant", "Inspecting file A..."),
+				msg("user", "Run tests"),
+				msg("assistant", []any{map[string]any{"type": "text", "text": "Tests failed at line 42", "cache_control": map[string]any{"type": "ephemeral"}}}),
+				msg("user", []any{map[string]any{"type": "text", "text": "Patch line 42", "cache_control": map[string]any{"type": "ephemeral"}}}),
+			},
+			"",
+		), ctx)
+		otherConv := mustParseSessionHashRequest(t, anthropicSessionBody(
+			"You are a coding assistant.",
+			[]any{
+				msg("user", []any{map[string]any{"type": "text", "text": "Different initial prompt", "cache_control": map[string]any{"type": "ephemeral"}}}),
+			},
+			"",
+		), ctx)
+		otherKey := mustParseSessionHashRequest(t, anthropicSessionBody(
+			"You are a coding assistant.",
+			[]any{
+				msg("user", []any{map[string]any{"type": "text", "text": "Fix bug X", "cache_control": map[string]any{"type": "ephemeral"}}}),
+			},
+			"",
+		), &SessionContext{ClientIP: "10.0.0.1", UserAgent: "ai-sdk/anthropic/4.0.15", APIKeyID: 99})
+
+		h1 := svc.GenerateSessionHash(turn1)
+		h2 := svc.GenerateSessionHash(turn2)
+		h3 := svc.GenerateSessionHash(turn3)
+		require.NotEmpty(t, h1)
+		require.Equal(t, h1, h2, "sliding cache_control off messages[0] to messages[N-2]/[N-1] must preserve hash")
+		require.Equal(t, h1, h3, "further sliding turns and bare-string normalization of messages[0] must preserve hash")
+		require.NotEqual(t, h1, svc.GenerateSessionHash(otherConv), "distinct conversations must not collide")
+		require.NotEqual(t, h1, svc.GenerateSessionHash(otherKey), "distinct API keys must remain isolated")
+	})
+
+	t.Run("with system cache_control ignores sliding message breakpoints", func(t *testing.T) {
+		sys := []any{map[string]any{"type": "text", "text": "Pinned system prompt", "cache_control": map[string]any{"type": "ephemeral"}}}
+		turn1 := mustParseSessionHashRequest(t, anthropicSessionBody(sys, []any{
+			msg("user", []any{map[string]any{"type": "text", "text": "Turn 1", "cache_control": map[string]any{"type": "ephemeral"}}}),
+		}, ""), ctx)
+		turn2 := mustParseSessionHashRequest(t, anthropicSessionBody(sys, []any{
+			msg("user", "Turn 1"),
+			msg("assistant", []any{map[string]any{"type": "text", "text": "Reply 1", "cache_control": map[string]any{"type": "ephemeral"}}}),
+			msg("user", []any{map[string]any{"type": "text", "text": "Turn 2", "cache_control": map[string]any{"type": "ephemeral"}}}),
+		}, ""), ctx)
+
+		h1 := svc.GenerateSessionHash(turn1)
+		h2 := svc.GenerateSessionHash(turn2)
+		otherConv := mustParseSessionHashRequest(t, anthropicSessionBody(sys, []any{
+			msg("user", []any{map[string]any{"type": "text", "text": "Unrelated task", "cache_control": map[string]any{"type": "ephemeral"}}}),
+		}, ""), ctx)
+		require.NotEmpty(t, h1)
+		require.Equal(t, h1, h2, "system cache_control anchor must not be displaced by sliding message cache_control")
+		require.NotEqual(t, h1, svc.GenerateSessionHash(otherConv), "distinct conversations sharing a pinned system cache_control must not collapse to a single global sticky key")
+	})
+}

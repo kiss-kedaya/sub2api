@@ -1,6 +1,7 @@
 package service
 
 import (
+	"net/http"
 	"strings"
 	"unicode/utf8"
 
@@ -37,17 +38,26 @@ var anthropicSessionIDHeaders = []string{
 	openCodeSessionIDHeader,
 	"session_id",
 	"session-id",
+	openCodeNativeSessionHeader,
 }
 
 // ExtractAnthropicSessionHeaderID resolves standard explicit session headers
-// (X-Claude-Code-Session-Id, X-Session-Id, session_id, session-id) for
-// Anthropic/generic sticky routing before content fallbacks.
+// (X-Claude-Code-Session-Id, X-Session-Id, session_id, session-id,
+// X-OpenCode-Session) for Anthropic/generic sticky routing before content
+// fallbacks.
 func ExtractAnthropicSessionHeaderID(c *gin.Context) string {
 	if c == nil || c.Request == nil {
 		return ""
 	}
+	return extractAnthropicSessionHeaderFromHTTP(c.Request.Header)
+}
+
+func extractAnthropicSessionHeaderFromHTTP(h http.Header) string {
+	if h == nil {
+		return ""
+	}
 	for _, header := range anthropicSessionIDHeaders {
-		if sessionID := sanitizeSessionID(c.GetHeader(header)); sessionID != "" {
+		if sessionID := sanitizeSessionID(h.Get(header)); sessionID != "" {
 			return sessionID
 		}
 	}

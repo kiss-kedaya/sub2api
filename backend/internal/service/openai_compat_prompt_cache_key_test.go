@@ -189,3 +189,136 @@ func TestDeriveCompatPromptCacheKey_IgnoresMidConversationSystemAndToolChoice(t 
 	require.Equal(t, k1, k2, "mid-conversation system/developer messages and volatile tool_choice must not churn prompt_cache_key")
 	require.NotEqual(t, k1, kDiff, "leading system/developer prefix must still differentiate sessions")
 }
+
+func TestDeriveAnthropicCacheControlPromptCacheKey_SlidingBreakpointsStayStable(t *testing.T) {
+	t.Run("no system cache_control with sliding trailing breakpoints", func(t *testing.T) {
+		turn1 := &apicompat.AnthropicRequest{
+			Model:  "gpt-6.2-sol",
+			System: mustRawJSON(t, `"You are helpful."`),
+			Messages: []apicompat.AnthropicMessage{
+				{Role: "user", Content: mustRawJSON(t, `[{"type":"text","text":"initial question","cache_control":{"type":"ephemeral"}}]`)},
+			},
+		}
+		turn2 := &apicompat.AnthropicRequest{
+			Model:  turn1.Model,
+			System: turn1.System,
+			Messages: []apicompat.AnthropicMessage{
+				{Role: "user", Content: mustRawJSON(t, `[{"type":"text","text":"initial question"}]`)},
+				{Role: "assistant", Content: mustRawJSON(t, `[{"type":"text","text":"answer 1","cache_control":{"type":"ephemeral"}}]`)},
+				{Role: "user", Content: mustRawJSON(t, `[{"type":"text","text":"follow up 1","cache_control":{"type":"ephemeral"}}]`)},
+			},
+		}
+		turn3 := &apicompat.AnthropicRequest{
+			Model:  turn1.Model,
+			System: turn1.System,
+			Messages: []apicompat.AnthropicMessage{
+				{Role: "user", Content: mustRawJSON(t, `"initial question"`)},
+				{Role: "assistant", Content: mustRawJSON(t, `"answer 1"`)},
+				{Role: "user", Content: mustRawJSON(t, `"follow up 1"`)},
+				{Role: "assistant", Content: mustRawJSON(t, `[{"type":"text","text":"answer 2","cache_control":{"type":"ephemeral"}}]`)},
+				{Role: "user", Content: mustRawJSON(t, `[{"type":"text","text":"follow up 2","cache_control":{"type":"ephemeral"}}]`)},
+			},
+		}
+		differentConv := &apicompat.AnthropicRequest{
+			Model:  turn1.Model,
+			System: turn1.System,
+			Messages: []apicompat.AnthropicMessage{
+				{Role: "user", Content: mustRawJSON(t, `[{"type":"text","text":"other conversation","cache_control":{"type":"ephemeral"}}]`)},
+			},
+		}
+		noCacheControl := &apicompat.AnthropicRequest{
+			Model:  turn1.Model,
+			System: turn1.System,
+			Messages: []apicompat.AnthropicMessage{
+				{Role: "user", Content: mustRawJSON(t, `"initial question"`)},
+			},
+		}
+
+		k1 := deriveAnthropicCacheControlPromptCacheKey(turn1)
+		k2 := deriveAnthropicCacheControlPromptCacheKey(turn2)
+		k3 := deriveAnthropicCacheControlPromptCacheKey(turn3)
+		require.NotEmpty(t, k1)
+		require.Equal(t, k1, k2, "sliding breakpoints off messages[0] and onto assistant/user tail must keep key stable")
+		require.Equal(t, k1, k3, "subsequent sliding turns and string-normalized messages[0] must keep key stable")
+		require.NotEqual(t, k1, deriveAnthropicCacheControlPromptCacheKey(differentConv))
+		require.Empty(t, deriveAnthropicCacheControlPromptCacheKey(noCacheControl), "absence of cache_control must return empty to preserve digest fallback")
+	})
+
+	t.Run("system cache_control plus sliding assistant and user breakpoints", func(t *testing.T) {
+		sys := mustRawJSON(t, `[{"type":"text","text":"repo instructions","cache_control":{"type":"ephemeral"}}]`)
+		turn1 := &apicompat.AnthropicRequest{
+			Model:  "gpt-6.2-sol",
+			System: sys,
+			Messages: []apicompat.AnthropicMessage{
+				{Role: "user", Content: mustRawJSON(t, `[{"type":"text","text":"task 1","cache_control":{"type":"ephemeral"}}]`)},
+			},
+		}
+		turn2 := &apicompat.AnthropicRequest{
+			Model:  turn1.Model,
+			System: sys,
+			Messages: []apicompat.AnthropicMessage{
+				{Role: "user", Content: mustRawJSON(t, `[{"type":"text","text":"task 1"}]`)},
+				{Role: "assistant", Content: mustRawJSON(t, `[{"type":"text","text":"done 1","cache_control":{"type":"ephemeral"}}]`)},
+				{Role: "user", Content: mustRawJSON(t, `[{"type":"text","text":"task 2","cache_control":{"type":"ephemeral"}}]`)},
+			},
+		}
+
+		k1 := deriveAnthropicCacheControlPromptCacheKey(turn1)
+		k2 := deriveAnthropicCacheControlPromptCacheKey(turn2)
+		require.NotEmpty(t, k1)
+		require.Equal(t, k1, k2)
+	})
+
+	t.Run("distinct plain system prompts with identical first user message do not collide", func(t *testing.T) {
+		reqA := &apicompat.AnthropicRequest{
+			Model:  "gpt-6.2-sol",
+			System: mustRawJSON(t, `"You are assistant A."`),
+			Messages: []apicompat.AnthropicMessage{
+				{Role: "user", Content: mustRawJSON(t, `[{"type":"text","text":"hi","cache_control":{"type":"ephemeral"}}]`)},
+			},
+		}
+		reqB := &apicompat.AnthropicRequest{
+			Model:  "gpt-6.2-sol",
+			System: mustRawJSON(t, `"You are assistant B."`),
+			Messages: []apicompat.AnthropicMessage{
+				{Role: "user", Content: mustRawJSON(t, `[{"type":"text","text":"hi","cache_control":{"type":"ephemeral"}}]`)},
+			},
+		}
+		kA := deriveAnthropicCacheControlPromptCacheKey(reqA)
+		kB := deriveAnthropicCacheControlPromptCacheKey(reqB)
+		require.NotEmpty(t, kA)
+		require.NotEmpty(t, kB)
+		require.NotEqual(t, kA, kB, "distinct plain system prompts must not share previous_response_id cache key")
+	})
+
+	t.Run("image-only first user message does not shift anchor to turn 2 text", func(t *testing.T) {
+		sys := mustRawJSON(t, `[{"type":"text","text":"vision assistant","cache_control":{"type":"ephemeral"}}]`)
+		turn1 := &apicompat.AnthropicRequest{
+			Model:  "gpt-6.2-sol",
+			System: sys,
+			Messages: []apicompat.AnthropicMessage{
+				{Role: "user", Content: mustRawJSON(t, `[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]`)},
+			},
+		}
+		turn2 := &apicompat.AnthropicRequest{
+			Model:  "gpt-6.2-sol",
+			System: sys,
+			Messages: []apicompat.AnthropicMessage{
+				turn1.Messages[0],
+				{Role: "assistant", Content: mustRawJSON(t, `[{"type":"text","text":"I see an image","cache_control":{"type":"ephemeral"}}]`)},
+				{Role: "user", Content: mustRawJSON(t, `[{"type":"text","text":"describe details","cache_control":{"type":"ephemeral"}}]`)},
+			},
+		}
+		require.Equal(t, deriveAnthropicCacheControlPromptCacheKey(turn1), deriveAnthropicCacheControlPromptCacheKey(turn2))
+	})
+
+	t.Run("unicode-escaped cache_control key is recognized", func(t *testing.T) {
+		req := &apicompat.AnthropicRequest{
+			Model: "gpt-6.2-sol",
+			Messages: []apicompat.AnthropicMessage{
+				{Role: "user", Content: mustRawJSON(t, `[{"type":"text","text":"escaped key","\u0063ache_control":{"type":"ephemeral"}}]`)},
+			},
+		}
+		require.NotEmpty(t, deriveAnthropicCacheControlPromptCacheKey(req))
+	})
+}
